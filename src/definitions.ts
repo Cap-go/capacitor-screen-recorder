@@ -59,6 +59,17 @@ export interface StartRecordingOptions {
    * @example 'mov'
    */
   format?: ScreenRecorderVideoFormat | 'video/mp4' | 'video/quicktime';
+
+  /**
+   * Whether to save the recording to the device photo library when {@link ScreenRecorderPlugin.stop} is called.
+   * When `false`, the temporary recording file is deleted on stop instead of being saved to Photos.
+   *
+   * iOS only. Android always publishes finished recordings to the media store.
+   *
+   * @default true
+   * @since 9.0.1
+   */
+  saveToCameraRoll?: boolean;
 }
 
 /**
@@ -79,6 +90,7 @@ export interface ScreenRecorderPlugin {
    * @param options - Recording configuration options
    * @param options.recordAudio - Whether to record audio along with the screen video. Defaults to false.
    * @param options.format - Video container format for the saved recording. Defaults to `mp4`.
+   * @param options.saveToCameraRoll - Save to Photos on stop (iOS). Defaults to true.
    * @returns Promise that resolves when recording starts
    * @throws Error if recording fails to start or permissions are denied
    * @since 1.0.0

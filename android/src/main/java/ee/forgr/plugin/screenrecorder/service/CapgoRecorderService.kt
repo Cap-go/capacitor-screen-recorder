@@ -1,10 +1,13 @@
 package ee.forgr.plugin.screenrecorder.service
 
+import android.Manifest
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaRecorder
@@ -20,9 +23,11 @@ import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import dev.bmcreations.scrcast.config.Options
 import dev.bmcreations.scrcast.internal.extensions.countdown
 import dev.bmcreations.scrcast.internal.recorder.*
+import dev.bmcreations.scrcast.internal.recorder.notification.RecorderNotificationProvider
 import dev.bmcreations.scrcast.internal.recorder.service.orientations
 import dev.bmcreations.scrcast.recorder.*
 import dev.bmcreations.scrcast.recorder.notification.NotificationProvider
+import androidx.core.content.ContextCompat
 import ee.forgr.plugin.screenrecorder.CapgoScrCast
 import ee.forgr.plugin.screenrecorder.MediaRecorderPrepare
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +48,7 @@ class CapgoRecorderService : Service() {
 
     private val binder = LocalBinder()
 
-    private lateinit var notificationProvider: NotificationProvider
+    private var notificationProvider: NotificationProvider? = null
 
     private val pauseResumeHandler = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -201,6 +206,41 @@ class CapgoRecorderService : Service() {
         notificationProvider = provider
     }
 
+    private fun ensureNotificationProvider(): NotificationProvider {
+        val existing = notificationProvider
+        if (existing != null) {
+            return existing
+        }
+        val created = RecorderNotificationProvider(this, options.notification)
+        notificationProvider = created
+        return created
+    }
+
+    private fun foregroundServiceTypes(): Int {
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && recordAudio) {
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+            ) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+        }
+        return types
+    }
+
+    private fun startForegroundRecording(notification: android.app.Notification) {
+        val provider = ensureNotificationProvider()
+        val notificationId = provider.getNotificationId()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(notificationId, notification, foregroundServiceTypes())
+        } else {
+            @Suppress("DEPRECATION")
+            startForeground(notificationId, notification)
+        }
+    }
+
     private fun pause() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             if (state.isRecording) {
@@ -208,7 +248,7 @@ class CapgoRecorderService : Service() {
             }
             state = RecordingState.Paused
 
-            notificationProvider.update(state)
+            ensureNotificationProvider().update(state)
         }
     }
 
@@ -219,7 +259,7 @@ class CapgoRecorderService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     mediaRecorder?.resume()
                     state = RecordingState.Recording
-                    notificationProvider.update(state)
+                    ensureNotificationProvider().update(state)
                 }
             }
             else -> Unit
@@ -244,10 +284,7 @@ class CapgoRecorderService : Service() {
     private fun recordInternal(code: Int, data: Intent) {
         GlobalScope.launch(Dispatchers.Main) {
             prepareInProgress = true
-            startForeground(
-                notificationProvider.getNotificationId(),
-                notificationProvider.get(state)
-            )
+            startForegroundRecording(ensureNotificationProvider().get(state))
             mediaProjection = projectionManager.getMediaProjection(code, data)
 
             if (options.stopOnScreenOff) {
@@ -274,7 +311,7 @@ class CapgoRecorderService : Service() {
                 mediaRecorder?.start()
                 recordingStarted = true
                 state = RecordingState.Recording
-                notificationProvider.update(state)
+                ensureNotificationProvider().update(state)
             } catch (e: Exception) {
                 stopRecording(e)
             } finally {
@@ -288,7 +325,8 @@ class CapgoRecorderService : Service() {
         mediaProjection?.stop()
         mediaProjection = null
         state = RecordingState.Idle(error)
-        stopForeground(true)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun finalizeRecorder() {
@@ -343,6 +381,7 @@ class CapgoRecorderService : Service() {
             outputFile = it.getStringExtra("outputFile") ?: ""
             recordAudio = it.getBooleanExtra("recordAudio", false)
             sessionGeneration = it.getLongExtra(CapgoScrCast.EXTRA_SESSION_GENERATION, 0L)
+            notificationProvider = null
 
             startRecording(
                 code = it.getIntExtra("code", -1),
@@ -350,7 +389,7 @@ class CapgoRecorderService : Service() {
             )
         }
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
