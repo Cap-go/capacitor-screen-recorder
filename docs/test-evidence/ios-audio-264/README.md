@@ -46,3 +46,21 @@ python3 harness/analyze.py fix-after.mp4
 | beep vs white frame offset | beeps not detectable (noise) | +0.1 ms, +0.1 ms |
 
 This is a synthetic, simulator free reproduction. It is not a real device recording.
+
+## Android emulator
+
+Android 15 (API 35) emulator, `sdk_gphone64_arm64` (Pixel 6 profile), on mac20. The example app
+was built from this branch with a local-only "AUTO TEST" button (not committed) that plays a WebAudio
+tone and calls `start({ recordAudio: true })`, waits 12 s, then calls `stop()`.
+
+- `android/main-crash-logcat.txt`: with `main`, `start({ recordAudio: true })` crashes the app on
+  Android 14+. `startForeground` asks for the microphone service type, but no manifest declares
+  `FOREGROUND_SERVICE_MICROPHONE`.
+- `android/main-audio-settings-8khz.mp4`: crash fixed, `main` audio settings. MediaRecorder falls
+  back to AAC 8000 Hz mono at 12.3 kbps.
+- `android/fix-44khz.mp4`: this branch. AAC 44100 Hz mono at 96 kbps, audio 12.00 s, video
+  10.88 s (the emulator only encodes a frame when the screen changes, so the last video frame comes
+  early). No silent gaps over 100 ms, 0 clipped samples, 0 click samples.
+
+Android records only the microphone, not app audio. The emulator mic is the host's virtual input
+on a cloud Mac mini with no microphone, so a real device is still needed to judge how clean it sounds.

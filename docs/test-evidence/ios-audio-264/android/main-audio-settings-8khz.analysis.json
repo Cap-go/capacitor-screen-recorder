@@ -1,0 +1,45 @@
+{
+ "file": "main-audio-settings-8khz.mp4",
+ "streams": [
+  {
+   "index": 0,
+   "codec_name": "h264",
+   "codec_type": "video",
+   "width": 486,
+   "height": 1080,
+   "r_frame_rate": "90000/1",
+   "start_time": "0.027600",
+   "duration": "11.070156",
+   "nb_frames": "64"
+  },
+  {
+   "index": 1,
+   "codec_name": "aac",
+   "codec_type": "audio",
+   "sample_rate": "8000",
+   "channels": 1,
+   "r_frame_rate": "0/0",
+   "start_time": "0.000000",
+   "duration": "11.904000",
+   "nb_frames": "93"
+  }
+ ],
+ "audio_seconds_decoded": 11.904,
+ "audio_duration": 11.904,
+ "video_duration": 11.070156,
+ "video_start": 0.0276,
+ "audio_start": 0.0,
+ "peak": 0.7510573267936707,
+ "clipped_samples": 0,
+ "windows_20ms": 565,
+ "windows_silent_rms_below_0.01": 0,
+ "click_samples_d1_over_clean_max": 0,
+ "flash_times_s": [
+  0.894,
+  2.903,
+  4.894,
+  6.877,
+  8.894,
+  10.893
+ ]
+}
