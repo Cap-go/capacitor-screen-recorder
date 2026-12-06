@@ -1,18 +1,16 @@
 package ee.forgr.plugin.screenrecorder;
 
-import android.net.Uri;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import dev.bmcreations.scrcast.config.Options;
-import java.io.File;
 
 @CapacitorPlugin(name = "ScreenRecorder")
 public class ScreenRecorderPlugin extends Plugin {
 
-    private final String pluginVersion = "9.0.0";
+    private final String pluginVersion = "9.0.1";
 
     private CapgoScrCast videoRecorder;
     private CapgoScrCast audioRecorder;
@@ -30,12 +28,10 @@ public class ScreenRecorderPlugin extends Plugin {
         final CapgoScrCast.ExternalStopListener externalStopListener = new CapgoScrCast.ExternalStopListener() {
             @Override
             public void onExternalStop(final String path, final String error) {
-                if (activeRecorder == null) {
-                    return;
-                }
                 activeRecorder = null;
+                pendingRecorder = null;
                 final JSObject ret = new JSObject();
-                ret.put("url", path != null ? Uri.fromFile(new File(path)).toString() : "");
+                ret.put("url", RecordingUrl.toJavaScriptUrl(path));
                 if (error != null) {
                     ret.put("error", error);
                 }

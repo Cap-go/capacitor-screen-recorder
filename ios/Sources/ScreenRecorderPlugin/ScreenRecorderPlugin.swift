@@ -7,7 +7,7 @@ import Capacitor
  */
 @objc(ScreenRecorderPlugin)
 public class ScreenRecorderPlugin: CAPPlugin, CAPBridgedPlugin {
-    private let pluginVersion: String = "9.0.0"
+    private let pluginVersion: String = "9.0.1"
     public let identifier = "ScreenRecorderPlugin"
     public let jsName = "ScreenRecorder"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -30,15 +30,21 @@ public class ScreenRecorderPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func start(_ call: CAPPluginCall) {
         let recordAudio = call.getBool("recordAudio") ?? false
+        let saveToCameraRoll = call.getBool("saveToCameraRoll") ?? true
         let videoFormat = VideoContainerFormat.from(call.getString("format"))
-        implementation.startRecording(saveToCameraRoll: true, recordAudio: recordAudio, videoFormat: videoFormat, handler: { error in
-            if let error = error {
-                debugPrint("Error when start recording \(error)")
-                call.reject("Cannot start recording")
-            } else {
-                call.resolve()
+        implementation.startRecording(
+            saveToCameraRoll: saveToCameraRoll,
+            recordAudio: recordAudio,
+            videoFormat: videoFormat,
+            handler: { error in
+                if let error = error {
+                    debugPrint("Error when start recording \(error)")
+                    call.reject("Cannot start recording")
+                } else {
+                    call.resolve()
+                }
             }
-        })
+        )
     }
 
     @objc func stop(_ call: CAPPluginCall) {
