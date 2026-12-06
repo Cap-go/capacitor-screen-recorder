@@ -69,7 +69,13 @@ public class ScreenRecorderPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func getCaptureState(_ call: CAPPluginCall) {
-        call.resolve(["isCaptured": captureMonitor.isCaptured])
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                call.reject("Plugin was deallocated")
+                return
+            }
+            call.resolve(["isCaptured": self.captureMonitor.isCaptured])
+        }
     }
 
     @objc func getPluginVersion(_ call: CAPPluginCall) {

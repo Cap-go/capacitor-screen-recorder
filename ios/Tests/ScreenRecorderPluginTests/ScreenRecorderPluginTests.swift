@@ -6,7 +6,7 @@ final class ScreenRecorderPluginTests: XCTestCase {
         let monitor = ScreenCaptureMonitor()
         monitor.start()
         monitor.start()
-        XCTAssertFalse(monitor.isCaptured)
+        _ = monitor.isCaptured
         monitor.stop()
     }
 

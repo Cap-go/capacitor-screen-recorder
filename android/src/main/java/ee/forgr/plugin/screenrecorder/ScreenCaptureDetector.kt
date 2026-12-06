@@ -7,7 +7,7 @@ import java.util.function.Consumer
 
 class ScreenCaptureDetector(context: Context) {
     private val appContext = context.applicationContext
-    private var isCaptured = false
+    @Volatile private var isCaptured = false
     private var registeredCallback: Consumer<Int>? = null
 
     fun isScreenCaptured(): Boolean = isCaptured
