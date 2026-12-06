@@ -45,7 +45,7 @@ object RecordingMediaStore {
             return itemUri
         } catch (error: Exception) {
             resolver.delete(itemUri, null, null)
-            throw error
+            return null
         }
     }
 }

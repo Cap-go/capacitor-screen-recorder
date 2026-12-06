@@ -302,15 +302,23 @@ class CapgoScrCast private constructor(
             val file = File(path)
             if (file.isFile && file.length() > 0L) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val uri = RecordingMediaStore.publishRecording(
-                        activity,
-                        file,
-                        options.storage.directoryName,
-                    )
+                    val uri = try {
+                        RecordingMediaStore.publishRecording(
+                            activity,
+                            file,
+                            options.storage.directoryName,
+                        )
+                    } catch (error: Exception) {
+                        Log.e("CapgoScreenRecorder", "Failed to publish recording via MediaStore", error)
+                        null
+                    }
                     if (uri != null) {
                         Log.i("CapgoScreenRecorder", "Published recording via MediaStore: $uri")
                         uri.toString()
                     } else {
+                        MediaScannerConnection.scanFile(activity, arrayOf(path), null) { scanPath, scanUri ->
+                            Log.i("CapgoScreenRecorder", "Saved recording: $scanPath uri=$scanUri")
+                        }
                         path
                     }
                 } else {
