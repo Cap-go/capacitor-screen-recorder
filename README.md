@@ -287,12 +287,17 @@ Older Android returns `false`.
 addListener(eventName: 'captureStateChanged', listenerFunc: (event: ScreenCaptureStateChangeEvent) => void) => Promise<PluginListenerHandle>
 ```
 
-Listen for OS screen capture starting or stopping.
+Listen for changes to the OS screen capture state, for example when a
+recording or mirroring starts or stops, or when this app's windows become
+visible or hidden in an ongoing recording (Android 15+).
 
-| Param              | Type                                                                                                        | Description                                                                                                              |
-| ------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| **`eventName`**    | <code>'captureStateChanged'</code>                                                                          | - `captureStateChanged`                                                                                                  |
-| **`listenerFunc`** | <code>(event: <a href="#screencapturestatechangeevent">ScreenCaptureStateChangeEvent</a>) =&gt; void</code> | - Called with a <a href="#screencapturestatechangeevent">`ScreenCaptureStateChangeEvent`</a> when capture state changes. |
+Emitted on iOS and Android 15+ only. The web implementation never emits
+this event, and Android 14 and older never report capture.
+
+| Param              | Type                                                                                                        | Description                                                                                                                 |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| **`eventName`**    | <code>'captureStateChanged'</code>                                                                          | - `captureStateChanged`                                                                                                     |
+| **`listenerFunc`** | <code>(event: <a href="#screencapturestatechangeevent">ScreenCaptureStateChangeEvent</a>) =&gt; void</code> | - Called with a <a href="#screencapturestatechangeevent">`ScreenCaptureStateChangeEvent`</a> whenever `isCaptured` changes. |
 
 **Returns:** <code>Promise&lt;<a href="#pluginlistenerhandle">PluginListenerHandle</a>&gt;</code>
 

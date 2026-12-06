@@ -218,10 +218,15 @@ export interface ScreenRecorderPlugin {
   getCaptureState(): Promise<ScreenCaptureState>;
 
   /**
-   * Listen for OS screen capture starting or stopping.
+   * Listen for changes to the OS screen capture state, for example when a
+   * recording or mirroring starts or stops, or when this app's windows become
+   * visible or hidden in an ongoing recording (Android 15+).
+   *
+   * Emitted on iOS and Android 15+ only. The web implementation never emits
+   * this event, and Android 14 and older never report capture.
    *
    * @param eventName - `captureStateChanged`
-   * @param listenerFunc - Called with a `ScreenCaptureStateChangeEvent` when capture state changes.
+   * @param listenerFunc - Called with a `ScreenCaptureStateChangeEvent` whenever `isCaptured` changes.
    * @since 9.2.0
    */
   addListener(
