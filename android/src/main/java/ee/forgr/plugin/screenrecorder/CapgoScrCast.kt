@@ -47,6 +47,13 @@ class CapgoScrCast private constructor(
     private var stopRequested = false
     private var sessionGeneration = 0L
 
+    private data class SessionCleanupSnapshot(
+        val outputFile: File?,
+        val stopServiceIntent: Intent?,
+        val options: Options,
+        val deleteEmptyOutput: Boolean,
+    )
+
     /**
      * Invoked when a recording ends without {@link #stopRecording()} having been called.
      */
@@ -114,15 +121,14 @@ class CapgoScrCast private constructor(
                         )
                     }
                     val deleteEmptyOutput = startPending || error != null
-                    val pendingResult = goAsync()
+                    val snapshot = detachSessionSnapshot(deleteEmptyOutput) ?: return
                     GlobalScope.launch(Dispatchers.IO) {
-                        val savedPath = cleanupSession(deleteEmptyOutput = deleteEmptyOutput)
+                        val savedPath = finalizeSessionCleanup(snapshot)
                         withContext(Dispatchers.Main) {
                             if (!startPending && sessionActive && !stopRequested) {
                                 externalStopListener?.onExternalStop(savedPath, error?.message)
                             }
                             stopRequested = false
-                            pendingResult.finish()
                         }
                     }
                 }
@@ -295,20 +301,32 @@ class CapgoScrCast private constructor(
         receiverRegistered = false
     }
 
-    private fun cleanupSession(deleteEmptyOutput: Boolean = false): String? {
-        startListener = null
+    private fun detachSessionSnapshot(deleteEmptyOutput: Boolean): SessionCleanupSnapshot? {
+        if (!receiverRegistered && recordingSession == null && outputFile == null) {
+            return null
+        }
         unregisterRecordingReceiver()
-
         try {
             activity.unbindService(connection)
         } catch (ignored: Exception) {
             Log.d("CapgoScreenRecorder", "Service already unbound", ignored)
         }
-
-        recordingSession?.let { activity.stopService(it) }
+        val snapshot = SessionCleanupSnapshot(
+            outputFile = outputFile,
+            stopServiceIntent = recordingSession,
+            options = options,
+            deleteEmptyOutput = deleteEmptyOutput,
+        )
+        startListener = null
         recordingSession = null
+        outputFile = null
+        return snapshot
+    }
 
-        val savedPath = outputFile?.absolutePath
+    private fun finalizeSessionCleanup(snapshot: SessionCleanupSnapshot): String? {
+        snapshot.stopServiceIntent?.let { activity.stopService(it) }
+
+        val savedPath = snapshot.outputFile?.absolutePath
         val deliverablePath = savedPath?.let { path ->
             val file = File(path)
             if (file.isFile && file.length() > 0L) {
@@ -317,7 +335,7 @@ class CapgoScrCast private constructor(
                         RecordingMediaStore.publishRecording(
                             activity,
                             file,
-                            options.storage.directoryName,
+                            snapshot.options.storage.directoryName,
                         )
                     } catch (error: Exception) {
                         Log.e("CapgoScreenRecorder", "Failed to publish recording via MediaStore", error)
@@ -331,7 +349,7 @@ class CapgoScrCast private constructor(
                             "CapgoScreenRecorder",
                             "MediaStore publish failed; returning app-local path for caller access",
                         )
-                        RecordingUrl.toJavaScriptUrl(path)
+                        path
                     }
                 } else {
                     MediaScannerConnection.scanFile(activity, arrayOf(path), null) { scanPath, uri ->
@@ -340,13 +358,12 @@ class CapgoScrCast private constructor(
                     path
                 }
             } else {
-                if (deleteEmptyOutput && file.exists()) {
+                if (snapshot.deleteEmptyOutput && file.exists()) {
                     runCatching { file.delete() }
                 }
                 null
             }
         }
-        outputFile = null
         CapgoRecordingCoordinator.release()
         return deliverablePath
     }
