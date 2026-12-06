@@ -10,7 +10,7 @@ import dev.bmcreations.scrcast.config.Options;
 @CapacitorPlugin(name = "ScreenRecorder")
 public class ScreenRecorderPlugin extends Plugin {
 
-    private final String pluginVersion = "9.0.0";
+    private final String pluginVersion = "9.0.1";
 
     private CapgoScrCast videoRecorder;
     private CapgoScrCast audioRecorder;
