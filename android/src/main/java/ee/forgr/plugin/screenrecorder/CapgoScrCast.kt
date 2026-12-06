@@ -121,14 +121,23 @@ class CapgoScrCast private constructor(
                         )
                     }
                     val deleteEmptyOutput = startPending || error != null
+                    val notifyExternalStop =
+                        !startPending && sessionActive && !stopRequested
                     val snapshot = detachSessionSnapshot(deleteEmptyOutput) ?: return
                     GlobalScope.launch(Dispatchers.IO) {
                         val savedPath = finalizeSessionCleanup(snapshot)
                         withContext(Dispatchers.Main) {
-                            if (!startPending && sessionActive && !stopRequested) {
-                                externalStopListener?.onExternalStop(savedPath, error?.message)
+                            try {
+                                if (notifyExternalStop) {
+                                    externalStopListener?.onExternalStop(
+                                        savedPath,
+                                        error?.message,
+                                    )
+                                }
+                                stopRequested = false
+                            } finally {
+                                CapgoRecordingCoordinator.release()
                             }
-                            stopRequested = false
                         }
                     }
                 }
@@ -364,7 +373,6 @@ class CapgoScrCast private constructor(
                 null
             }
         }
-        CapgoRecordingCoordinator.release()
         return deliverablePath
     }
 
