@@ -22,4 +22,19 @@ final class ScreenRecorderPluginTests: XCTestCase {
         XCTAssertEqual(size.width, 1000)
         XCTAssertEqual(size.height, 500)
     }
+
+    func testStopRecordingWithoutActiveRecordingResolvesWithoutURL() {
+        let recorder = ScreenRecorder()
+        let done = expectation(description: "stop handler")
+        recorder.stoprecording(handler: { error, url in
+            XCTAssertNil(error)
+            XCTAssertNil(url)
+            done.fulfill()
+        })
+        wait(for: [done], timeout: 2)
+    }
+
+    func testPreserveOutputFileForCallerDefaultsToFalse() {
+        XCTAssertFalse(ScreenRecorder().preserveOutputFileForCaller)
+    }
 }
