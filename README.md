@@ -34,7 +34,38 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 - **Stop**: `stop()` ends the recording and resolves with `{ url }`, the saved file, so you can process or upload it without a manual picker (`content://` MediaStore URI on Android 13+, `file://` elsewhere).
 - **Audio**: set `recordAudio` to capture sound with the video.
 - **Native capture**: ReplayKit on iOS, saved to the Photos library, and MediaProjection on Android.
+- **Capture detection**: `getCaptureState()` and `captureStateChanged` when the OS records the screen (iOS; Android 15+).
 - **Platforms**: iOS and Android. Not available on web.
+
+## Detect screen capture
+
+Know when the OS records or mirrors the screen, so you can hide sensitive content like codes or card numbers. On iOS this covers ReplayKit, the system recorder and AirPlay mirroring. On Android 15+ it reports screen recordings that the OS detects; mirroring tools such as scrcpy may not be reported, so do not rely on it as your only protection. Older Android always reports `false`.
+
+```css
+body.hide-sensitive .sensitive {
+  visibility: hidden;
+}
+```
+
+```typescript
+import { ScreenRecorder } from '@capgo/capacitor-screen-recorder';
+
+const hideSensitive = (hidden: boolean) => document.body.classList.toggle('hide-sensitive', hidden);
+
+// Subscribe first so a change during the initial read is not missed.
+let gotEvent = false;
+await ScreenRecorder.addListener('captureStateChanged', ({ isCaptured }) => {
+  gotEvent = true;
+  hideSensitive(isCaptured);
+});
+
+const { isCaptured } = await ScreenRecorder.getCaptureState();
+if (!gotEvent) {
+  hideSensitive(isCaptured);
+}
+```
+
+More in the [plugin documentation](https://capgo.app/docs/plugins/screen-recorder/).
 
 ## Documentation
 
@@ -151,6 +182,8 @@ No configuration required for this plugin.
 * [`start(...)`](#start)
 * [`stop()`](#stop)
 * [`addListener('onStopped', ...)`](#addlisteneronstopped-)
+* [`getCaptureState()`](#getcapturestate)
+* [`addListener('captureStateChanged', ...)`](#addlistenercapturestatechanged-)
 * [`removeAllListeners()`](#removealllisteners)
 * [`getPluginVersion()`](#getpluginversion)
 * [Interfaces](#interfaces)
@@ -228,6 +261,42 @@ Listen for recordings that ended without {@link stop} being called.
 --------------------
 
 
+### getCaptureState()
+
+```typescript
+getCaptureState() => Promise<ScreenCaptureState>
+```
+
+Read whether the OS is currently capturing the device screen.
+
+iOS uses `UIScreen.isCaptured`. Android 15+ (API 35) uses
+`WindowManager` screen recording callbacks and needs the
+`DETECT_SCREEN_RECORDING` permission, which this plugin declares.
+Older Android returns `false`.
+
+**Returns:** <code>Promise&lt;<a href="#screencapturestate">ScreenCaptureState</a>&gt;</code>
+
+**Since:** 9.1.0
+
+--------------------
+
+
+### addListener('captureStateChanged', ...)
+
+```typescript
+addListener(eventName: 'captureStateChanged', listenerFunc: (event: ScreenCaptureStateChangeEvent) => void) => Promise<PluginListenerHandle>
+```
+
+| Param              | Type                                                                                                        |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| **`eventName`**    | <code>'captureStateChanged'</code>                                                                          |
+| **`listenerFunc`** | <code>(event: <a href="#screencapturestatechangeevent">ScreenCaptureStateChangeEvent</a>) =&gt; void</code> |
+
+**Returns:** <code>Promise&lt;<a href="#pluginlistenerhandle">PluginListenerHandle</a>&gt;</code>
+
+--------------------
+
+
 ### removeAllListeners()
 
 ```typescript
@@ -299,6 +368,24 @@ interrupted capture (iOS, for example an incoming call).
 | ----------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
 | **`url`**   | <code>string</code> | Local URI of the finished recording. On Android API 33 and newer, a successfully published recording uses a `content://` MediaStore URI. When publication fails, the plugin may return a `file://` URI to the app-local copy instead. Older Android versions and iOS use `file://` when a path is available. Empty string when the file path could not be resolved. | 8.4.0 |
 | **`error`** | <code>string</code> | Error message when the recording ended with a failure.                                                                                                                                                                                                                                                                                                              | 8.4.0 |
+
+
+#### ScreenCaptureState
+
+Whether the system is currently recording or mirroring the device screen.
+
+| Prop             | Type                 | Description                                                                                                                                                                                                                                                                                                                                         | Since |
+| ---------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| **`isCaptured`** | <code>boolean</code> | `true` when OS-level screen capture is active. On iOS this covers ReplayKit, the system recorder and mirroring. On Android 15+ it is `true` while this app's windows are visible in a screen recording that the OS detects. Android may not report mirroring tools such as scrcpy, so do not use this as the only protection for sensitive content. | 9.1.0 |
+
+
+#### ScreenCaptureStateChangeEvent
+
+Payload for the `captureStateChanged` event.
+
+| Prop             | Type                 | Since |
+| ---------------- | -------------------- | ----- |
+| **`isCaptured`** | <code>boolean</code> | 9.1.0 |
 
 
 ### Type Aliases

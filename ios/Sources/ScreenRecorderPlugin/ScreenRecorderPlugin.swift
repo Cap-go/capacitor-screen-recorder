@@ -13,9 +13,11 @@ public class ScreenRecorderPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getCaptureState", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getPluginVersion", returnType: CAPPluginReturnPromise)
     ]
     private let implementation = ScreenRecorder()
+    private let captureMonitor = ScreenCaptureMonitor()
 
     override public func load() {
         implementation.preserveOutputFileForCaller = true
@@ -27,6 +29,14 @@ public class ScreenRecorderPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             self.notifyListeners("onStopped", data: data)
         }
+        captureMonitor.onStateChanged = { [weak self] isCaptured in
+            self?.notifyListeners("captureStateChanged", data: ["isCaptured": isCaptured])
+        }
+        captureMonitor.start()
+    }
+
+    deinit {
+        captureMonitor.stop()
     }
 
     @objc func start(_ call: CAPPluginCall) {
@@ -59,6 +69,16 @@ public class ScreenRecorderPlugin: CAPPlugin, CAPBridgedPlugin {
                 ])
             }
         })
+    }
+
+    @objc func getCaptureState(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                call.reject("Plugin was deallocated")
+                return
+            }
+            call.resolve(["isCaptured": self.captureMonitor.isCaptured])
+        }
     }
 
     @objc func getPluginVersion(_ call: CAPPluginCall) {

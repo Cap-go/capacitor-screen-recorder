@@ -1,6 +1,11 @@
 import { WebPlugin } from '@capacitor/core';
 
-import type { ScreenRecorderPlugin, ScreenRecorderStopResult, StartRecordingOptions } from './definitions';
+import type {
+  ScreenCaptureState,
+  ScreenRecorderPlugin,
+  ScreenRecorderStopResult,
+  StartRecordingOptions,
+} from './definitions';
 
 export class ScreenRecorderWeb extends WebPlugin implements ScreenRecorderPlugin {
   async start(_options?: StartRecordingOptions): Promise<void> {
@@ -12,5 +17,9 @@ export class ScreenRecorderWeb extends WebPlugin implements ScreenRecorderPlugin
 
   async getPluginVersion(): Promise<{ version: string }> {
     return { version: 'web' };
+  }
+
+  async getCaptureState(): Promise<ScreenCaptureState> {
+    throw new Error('Method not implemented.');
   }
 }

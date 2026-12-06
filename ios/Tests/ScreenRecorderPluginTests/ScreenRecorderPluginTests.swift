@@ -2,6 +2,14 @@ import XCTest
 @testable import ScreenRecorderPlugin
 
 final class ScreenRecorderPluginTests: XCTestCase {
+    func testScreenCaptureMonitorLifecycle() {
+        let monitor = ScreenCaptureMonitor()
+        monitor.start()
+        monitor.start()
+        _ = monitor.isCaptured
+        monitor.stop()
+    }
+
     func testVideoContainerFormatFrom() {
         XCTAssertEqual(VideoContainerFormat.from("mov"), .mov)
         XCTAssertEqual(VideoContainerFormat.from("video/quicktime"), .mov)
