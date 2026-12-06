@@ -239,10 +239,13 @@ class CapgoScrCast private constructor(
         CapgoRecordingCoordinator.release()
     }
 
-    fun stopRecording(listener: StopListener? = null) {
+    /**
+     * Requests a stop. Returns false, without invoking [listener], when another stop
+     * is already in progress; the caller must reject its own request in that case.
+     */
+    fun stopRecording(listener: StopListener? = null): Boolean {
         if (listener != null && (stopListener != null || stopRequested)) {
-            listener.onFailed(IllegalStateException("Stop already in progress"))
-            return
+            return false
         }
         stopListener = listener
         stopRequested = true
@@ -250,15 +253,16 @@ class CapgoScrCast private constructor(
             abandonCanceledPendingStart()
             listener?.onFailed(IllegalStateException("Recording stopped before it started"))
             stopListener = null
-            return
+            return true
         }
         if (recordingSession == null) {
             listener?.onStopped(null)
             stopListener = null
             stopRequested = false
-            return
+            return true
         }
         broadcaster.sendBroadcast(Intent(Action.Stop.name))
+        return true
     }
 
     private fun settleStop(

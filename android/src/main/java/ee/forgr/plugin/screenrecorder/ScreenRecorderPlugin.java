@@ -113,7 +113,7 @@ public class ScreenRecorderPlugin extends Plugin {
             }
             call.setKeepAlive(true);
             keptAlive = true;
-            recorder.stopRecording(
+            final boolean accepted = recorder.stopRecording(
                 new CapgoScrCast.StopListener() {
                     @Override
                     public void onStopped(final String path) {
@@ -133,6 +133,10 @@ public class ScreenRecorderPlugin extends Plugin {
                     }
                 }
             );
+            if (!accepted) {
+                call.reject("Could not stop screen recording", new IllegalStateException("Stop already in progress"));
+                call.release(bridge);
+            }
         } catch (final Exception e) {
             call.reject("Could not stop screen recording", e);
             if (keptAlive) {
