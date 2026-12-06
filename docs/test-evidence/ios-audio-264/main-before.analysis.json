@@ -26,11 +26,11 @@
  ],
  "audio_seconds_decoded": 13.168,
  "audio_duration": 13.153625,
- "video_duration": 9.9,
- "video_start": 0.033333,
  "audio_start": 0.0,
  "peak": 1.3593789339065552,
  "clipped_samples": 25710,
+ "video_duration": 9.9,
+ "video_start": 0.033333,
  "windows_20ms": 628,
  "snr_db_median": 39.0,
  "snr_db_p5": -32.8,
@@ -65,6 +65,8 @@
   4.9,
   7.9
  ],
- "beep_times_s": [],
+ "beep_times_s": [
+  0.15
+ ],
  "av_offset_ms_audio_minus_video": []
 }

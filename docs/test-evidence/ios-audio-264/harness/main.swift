@@ -62,6 +62,25 @@ while t < duration {
     events.append(Event(deliver: tt + 0.005, kind: .video) { videoBuffer(pts: base + tt, white: white) })
     t += 1.0 / 30.0
 }
+func appSample(_ ts: Double) -> Double {
+    let beepStarts = [2.0, 5.0, 8.0]
+    let inBeep = beepStarts.contains { ts >= $0 && ts < $0 + 0.02 }
+    let beep = inBeep ? 0.25 * sin(2 * .pi * 2000 * ts) : 0
+    return 0.25 * sin(2 * .pi * 440 * ts) + beep
+}
+
+func makeAppBurst(start: Int) -> CMSampleBuffer {
+    pcmBuffer(rate: 44_100, channels: 2, bigEndian: true, frames: 11_025, pts: base + Double(start) / 44_100) { i in
+        appSample(Double(start + i) / 44_100)
+    }
+}
+
+func makeMicChunk(start: Int, jitter: Double) -> CMSampleBuffer {
+    pcmBuffer(rate: 48_000, channels: 1, bigEndian: false, frames: 1024, pts: base + Double(start) / 48_000 + jitter) { i in
+        0.25 * sin(2 * .pi * 1000 * Double(start + i) / 48_000)
+    }
+}
+
 // App audio: 440 Hz, amp 0.25, 44.1 kHz stereo BE, bursts of 11025 frames delivered 0.25 s late.
 // A 20 ms 2 kHz beep at 2.0/5.0/8.0 s marks A/V sync. No buffers at all during [4, 6) (app silent).
 let appRate = 44_100.0
@@ -70,13 +89,7 @@ while Double(f) / appRate < duration {
     let start = f
     let startS = Double(start) / appRate
     if !(startS >= 4.0 && startS < 6.0) {
-        events.append(Event(deliver: startS + 0.25 + 0.25, kind: .app) {
-            pcmBuffer(rate: appRate, channels: 2, bigEndian: true, frames: 11_025, pts: base + startS) { i in
-                let ts = Double(start + i) / appRate
-                let beep = [2.0, 5.0, 8.0].contains { ts >= $0 && ts < $0 + 0.02 } ? 0.25 * sin(2 * .pi * 2000 * ts) : 0
-                return 0.25 * sin(2 * .pi * 440 * ts) + beep
-            }
-        })
+        events.append(Event(deliver: startS + 0.25 + 0.25, kind: .app) { makeAppBurst(start: start) })
     }
     f += 11_025
 }
@@ -88,18 +101,20 @@ while Double(f) / micRate < duration {
     let start = f
     let startS = Double(start) / micRate
     let jitter = Double.random(in: -0.0002...0.0002, using: &rng)
-    events.append(Event(deliver: startS + 1024 / micRate + 0.002, kind: .mic) {
-        pcmBuffer(rate: micRate, channels: 1, bigEndian: false, frames: 1024, pts: base + startS + jitter) { i in
-            0.25 * sin(2 * .pi * 1000 * Double(start + i) / micRate)
-        }
-    })
+    events.append(Event(deliver: startS + 1024 / micRate + 0.002, kind: .mic) { makeMicChunk(start: start, jitter: jitter) })
     f += 1024
 }
 events.sort { $0.deliver < $1.deliver }
 
 let url = URL(fileURLWithPath: outPath)
 try? FileManager.default.removeItem(at: url)
-let writer = try! AVAssetWriter(outputURL: url, fileType: .mp4)
+let writer: AVAssetWriter
+do {
+    writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+} catch {
+    print("cannot create writer: \(error)")
+    exit(1)
+}
 let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 240])
 vIn.expectsMediaDataInRealTime = true
 writer.add(vIn)
@@ -108,7 +123,9 @@ aIn.expectsMediaDataInRealTime = true
 writer.add(aIn)
 let mixer = ReplayKitAudioTrackMixer()
 var pending: [CMSampleBuffer] = []
-var dropped = 0, appended = 0, appendFailed = 0
+var dropped = 0
+var appended = 0
+var appendFailed = 0
 func push(_ samples: [CMSampleBuffer], finishing: Bool = false) {
     if !pendingQueue {
         // main behavior: drop unless writing and ready
