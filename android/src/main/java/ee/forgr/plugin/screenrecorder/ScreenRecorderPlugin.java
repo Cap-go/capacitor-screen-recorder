@@ -1,13 +1,11 @@
 package ee.forgr.plugin.screenrecorder;
 
-import android.net.Uri;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import dev.bmcreations.scrcast.config.Options;
-import java.io.File;
 
 @CapacitorPlugin(name = "ScreenRecorder")
 public class ScreenRecorderPlugin extends Plugin {
@@ -35,7 +33,7 @@ public class ScreenRecorderPlugin extends Plugin {
                 }
                 activeRecorder = null;
                 final JSObject ret = new JSObject();
-                ret.put("url", path != null ? Uri.fromFile(new File(path)).toString() : "");
+                ret.put("url", RecordingUrl.toJavaScriptUrl(path));
                 if (error != null) {
                     ret.put("error", error);
                 }

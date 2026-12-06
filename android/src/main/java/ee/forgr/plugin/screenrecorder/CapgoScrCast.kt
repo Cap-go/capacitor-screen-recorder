@@ -9,6 +9,8 @@ import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
 import android.os.IBinder
 import android.util.DisplayMetrics
 import android.util.Log
@@ -25,6 +27,10 @@ import dev.bmcreations.scrcast.internal.recorder.STATE_RECORDING
 import dev.bmcreations.scrcast.internal.recorder.notification.RecorderNotificationProvider
 import ee.forgr.plugin.screenrecorder.service.CapgoRecorderService
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class CapgoScrCast private constructor(
     private val activity: ComponentActivity,
@@ -107,11 +113,18 @@ class CapgoScrCast private constructor(
                             IllegalStateException("Recording stopped before it started"),
                         )
                     }
-                    val savedPath = cleanupSession(deleteEmptyOutput = startPending || error != null)
-                    if (!startPending && sessionActive && !stopRequested) {
-                        externalStopListener?.onExternalStop(savedPath, error?.message)
+                    val deleteEmptyOutput = startPending || error != null
+                    val pendingResult = goAsync()
+                    GlobalScope.launch(Dispatchers.IO) {
+                        val savedPath = cleanupSession(deleteEmptyOutput = deleteEmptyOutput)
+                        withContext(Dispatchers.Main) {
+                            if (!startPending && sessionActive && !stopRequested) {
+                                externalStopListener?.onExternalStop(savedPath, error?.message)
+                            }
+                            stopRequested = false
+                            pendingResult.finish()
+                        }
                     }
-                    stopRequested = false
                 }
             }
         }
@@ -149,14 +162,16 @@ class CapgoScrCast private constructor(
     }
 
     fun updateOptions(options: Options) {
-        this.options = resolveVideoSize(options)
+        this.options = resolveVideoSize(applySdkStoragePolicy(options))
     }
 
     fun updateVideoFormat(format: String?) {
         val resolved = VideoFormatResolver.resolve(format)
         fileExtension = resolved.extension
         options = resolveVideoSize(
-            options.copy(storage = options.storage.copy(outputFormat = resolved.outputFormat)),
+            applySdkStoragePolicy(
+                options.copy(storage = options.storage.copy(outputFormat = resolved.outputFormat)),
+            ),
         )
     }
 
@@ -174,12 +189,17 @@ class CapgoScrCast private constructor(
         return true
     }
 
-    private fun requiredRuntimePermissions(): List<String> = buildList {
-        add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        add(Manifest.permission.READ_EXTERNAL_STORAGE)
-        if (recordAudio) {
-            add(Manifest.permission.RECORD_AUDIO)
+    private fun requiredRuntimePermissions(): List<String> {
+        return CapgoRuntimePermissions.required(recordAudio = recordAudio)
+    }
+
+    private fun applySdkStoragePolicy(options: Options): Options {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return options
         }
+        val appMoviesDir =
+            activity.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: activity.filesDir
+        return options.copy(storage = options.storage.copy(directory = appMoviesDir))
     }
 
     private fun isPermissionGranted(permission: String): Boolean {
@@ -292,10 +312,33 @@ class CapgoScrCast private constructor(
         val deliverablePath = savedPath?.let { path ->
             val file = File(path)
             if (file.isFile && file.length() > 0L) {
-                MediaScannerConnection.scanFile(activity, arrayOf(path), null) { scanPath, uri ->
-                    Log.i("CapgoScreenRecorder", "Saved recording: $scanPath uri=$uri")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val uri = try {
+                        RecordingMediaStore.publishRecording(
+                            activity,
+                            file,
+                            options.storage.directoryName,
+                        )
+                    } catch (error: Exception) {
+                        Log.e("CapgoScreenRecorder", "Failed to publish recording via MediaStore", error)
+                        null
+                    }
+                    if (uri != null) {
+                        Log.i("CapgoScreenRecorder", "Published recording via MediaStore: $uri")
+                        uri.toString()
+                    } else {
+                        Log.w(
+                            "CapgoScreenRecorder",
+                            "MediaStore publish failed; returning app-local path for caller access",
+                        )
+                        RecordingUrl.toJavaScriptUrl(path)
+                    }
+                } else {
+                    MediaScannerConnection.scanFile(activity, arrayOf(path), null) { scanPath, uri ->
+                        Log.i("CapgoScreenRecorder", "Saved recording: $scanPath uri=$uri")
+                    }
+                    path
                 }
-                path
             } else {
                 if (deleteEmptyOutput && file.exists()) {
                     runCatching { file.delete() }
