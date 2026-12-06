@@ -45,6 +45,7 @@ class CapgoScrCast private constructor(
     private var outputFile: File? = null
     private var startListener: StartListener? = null
     private var stopRequested = false
+    private var stopListener: StopListener? = null
     private var sessionGeneration = 0L
 
     private data class SessionCleanupSnapshot(
@@ -123,12 +124,23 @@ class CapgoScrCast private constructor(
                     val deleteEmptyOutput = startPending || error != null
                     val notifyExternalStop =
                         !startPending && sessionActive && !stopRequested
-                    val snapshot = detachSessionSnapshot(deleteEmptyOutput) ?: return
+                    val pendingStop = if (stopRequested) stopListener else null
+                    stopListener = null
+                    val snapshot = detachSessionSnapshot(deleteEmptyOutput)
+                    if (snapshot == null) {
+                        if (pendingStop != null) {
+                            settleStop(pendingStop, error, startPending, null)
+                            stopRequested = false
+                        }
+                        return
+                    }
                     GlobalScope.launch(Dispatchers.IO) {
                         val savedPath = finalizeSessionCleanup(snapshot)
                         withContext(Dispatchers.Main) {
                             try {
-                                if (notifyExternalStop) {
+                                if (pendingStop != null) {
+                                    settleStop(pendingStop, error, startPending, savedPath)
+                                } else if (notifyExternalStop) {
                                     externalStopListener?.onExternalStop(
                                         savedPath,
                                         error?.message,
@@ -225,13 +237,44 @@ class CapgoScrCast private constructor(
         CapgoRecordingCoordinator.release()
     }
 
-    fun stopRecording() {
+    /**
+     * Requests a stop. Returns false, without invoking [listener], when another stop
+     * is already in progress; the caller must reject its own request in that case.
+     */
+    fun stopRecording(listener: StopListener? = null): Boolean {
+        if (listener != null && (stopListener != null || stopRequested)) {
+            return false
+        }
+        stopListener = listener
         stopRequested = true
         if (recordingSession == null && startListener != null) {
             abandonCanceledPendingStart()
-            return
+            listener?.onFailed(IllegalStateException("Recording stopped before it started"))
+            stopListener = null
+            return true
+        }
+        if (recordingSession == null) {
+            listener?.onStopped(null)
+            stopListener = null
+            stopRequested = false
+            return true
         }
         broadcaster.sendBroadcast(Intent(Action.Stop.name))
+        return true
+    }
+
+    private fun settleStop(
+        listener: StopListener,
+        error: Throwable?,
+        startPending: Boolean,
+        savedPath: String?,
+    ) {
+        when {
+            error != null -> listener.onFailed(error)
+            startPending ->
+                listener.onFailed(IllegalStateException("Recording stopped before it started"))
+            else -> listener.onStopped(savedPath)
+        }
     }
 
     private fun abandonCanceledPendingStart() {
@@ -379,6 +422,16 @@ class CapgoScrCast private constructor(
 
     interface StartListener {
         fun onStarted()
+        fun onFailed(error: Throwable)
+    }
+
+    /**
+     * Settled once per [stopRecording] call after the session was finalized.
+     * `path` is a `content://` MediaStore URI on API 33+ when publication succeeded,
+     * otherwise an absolute file path, or null when no recording file exists.
+     */
+    interface StopListener {
+        fun onStopped(path: String?)
         fun onFailed(error: Throwable)
     }
 
