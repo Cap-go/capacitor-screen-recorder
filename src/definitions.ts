@@ -12,7 +12,13 @@ import type { PluginListenerHandle } from '@capacitor/core';
  */
 export interface ScreenRecorderStoppedEvent {
   /**
-   * Local URI of the finished recording (`file://` on Android).
+   * Local URI of the finished recording.
+   *
+   * On Android API 33 and newer, a successfully published recording uses a
+   * `content://` MediaStore URI. When publication fails, the plugin may return
+   * a `file://` URI to the app-local copy instead. Older Android versions and
+   * iOS use `file://` when a path is available.
+   *
    * Empty string when the file path could not be resolved.
    *
    * @since 8.4.0
@@ -87,6 +93,17 @@ export interface StartRecordingOptions {
    * @example 'mov'
    */
   format?: ScreenRecorderVideoFormat | 'video/mp4' | 'video/quicktime';
+
+  /**
+   * Whether to save the recording to the device photo library when {@link ScreenRecorderPlugin.stop} is called.
+   * When `false`, the temporary recording file is deleted on stop instead of being saved to Photos.
+   *
+   * iOS only. Android always publishes finished recordings to the media store.
+   *
+   * @default true
+   * @since 9.0.1
+   */
+  saveToCameraRoll?: boolean;
 }
 
 /**
@@ -107,6 +124,7 @@ export interface ScreenRecorderPlugin {
    * @param options - Recording configuration options
    * @param options.recordAudio - Whether to record audio along with the screen video. Defaults to false.
    * @param options.format - Video container format for the saved recording. Defaults to `mp4`.
+   * @param options.saveToCameraRoll - Save to Photos on stop (iOS). Defaults to true.
    * @returns Promise that resolves when recording starts
    * @throws Error if recording fails to start or permissions are denied
    * @since 1.0.0

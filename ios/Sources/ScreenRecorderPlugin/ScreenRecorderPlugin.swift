@@ -40,15 +40,21 @@ public class ScreenRecorderPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func start(_ call: CAPPluginCall) {
         let recordAudio = call.getBool("recordAudio") ?? false
+        let saveToCameraRoll = call.getBool("saveToCameraRoll") ?? true
         let videoFormat = VideoContainerFormat.from(call.getString("format"))
-        implementation.startRecording(saveToCameraRoll: true, recordAudio: recordAudio, videoFormat: videoFormat, handler: { error in
-            if let error = error {
-                debugPrint("Error when start recording \(error)")
-                call.reject("Cannot start recording")
-            } else {
-                call.resolve()
+        implementation.startRecording(
+            saveToCameraRoll: saveToCameraRoll,
+            recordAudio: recordAudio,
+            videoFormat: videoFormat,
+            handler: { error in
+                if let error = error {
+                    debugPrint("Error when start recording \(error)")
+                    call.reject("Cannot start recording")
+                } else {
+                    call.resolve()
+                }
             }
-        })
+        )
     }
 
     @objc func stop(_ call: CAPPluginCall) {
