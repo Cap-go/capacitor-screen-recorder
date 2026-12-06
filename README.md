@@ -37,6 +37,21 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 - **Capture detection**: `getCaptureState()` and `captureStateChanged` when the OS records the screen (iOS; Android 15+).
 - **Platforms**: iOS and Android. Not available on web.
 
+## Detect screen capture
+
+Know when the OS records or mirrors the screen, so you can hide sensitive content like codes or card numbers. Works on iOS and Android 15+ (older Android reports `false`).
+
+```typescript
+import { ScreenRecorder } from '@capgo/capacitor-screen-recorder';
+
+const hideSensitive = (hidden: boolean) => document.body.classList.toggle('hide-sensitive', hidden);
+
+hideSensitive((await ScreenRecorder.getCaptureState()).isCaptured);
+await ScreenRecorder.addListener('captureStateChanged', ({ isCaptured }) => hideSensitive(isCaptured));
+```
+
+Guide: https://capgo.app/docs/plugins/screen-recorder/capture-state/
+
 ## Documentation
 
 The most complete doc is available here: https://capgo.app/docs/plugins/screen-recorder/
