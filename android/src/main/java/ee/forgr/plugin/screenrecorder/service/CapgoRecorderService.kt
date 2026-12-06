@@ -231,6 +231,8 @@ class CapgoRecorderService : Service() {
         requestData = data
 
         if (options.startDelayMs > 0) {
+            // startForegroundService requires startForeground within seconds, so promote before the countdown.
+            promoteToForeground()
             options.startDelayMs.countdown(
                 repeatMillis = 1_000,
                 onTick = { state = RecordingState.Delay((it / 1000).toInt() + 1) },
@@ -238,6 +240,15 @@ class CapgoRecorderService : Service() {
             )
         } else {
             recordInternal(code, data)
+        }
+    }
+
+    private fun promoteToForeground() {
+        GlobalScope.launch(Dispatchers.Main) {
+            startForeground(
+                notificationProvider.getNotificationId(),
+                notificationProvider.get(state)
+            )
         }
     }
 
