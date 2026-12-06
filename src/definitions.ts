@@ -35,6 +35,34 @@ export interface ScreenRecorderStoppedEvent {
 export type ScreenRecorderVideoFormat = 'mp4' | 'mov';
 
 /**
+ * Whether the system is currently recording or mirroring the device screen.
+ *
+ * @since 9.1.0
+ */
+export interface ScreenCaptureState {
+  /**
+   * `true` when OS-level screen capture is active. On iOS this covers ReplayKit,
+   * the system recorder and mirroring. On Android 15+ it is `true` while this
+   * app's windows are visible in a screen recording.
+   *
+   * @since 9.1.0
+   */
+  isCaptured: boolean;
+}
+
+/**
+ * Payload for the `captureStateChanged` event.
+ *
+ * @since 9.1.0
+ */
+export interface ScreenCaptureStateChangeEvent {
+  /**
+   * @since 9.1.0
+   */
+  isCaptured: boolean;
+}
+
+/**
  * Options for {@link ScreenRecorderPlugin.start}.
  *
  * @since 8.3.0
@@ -125,6 +153,23 @@ export interface ScreenRecorderPlugin {
   addListener(
     eventName: 'onStopped',
     listenerFunc: (event: ScreenRecorderStoppedEvent) => void,
+  ): Promise<PluginListenerHandle>;
+
+  /**
+   * Read whether the OS is currently capturing the device screen.
+   *
+   * iOS uses `UIScreen.isCaptured`. Android 15+ (API 35) uses
+   * `WindowManager` screen recording callbacks and needs the
+   * `DETECT_SCREEN_RECORDING` permission, which this plugin declares.
+   * Older Android returns `false`.
+   *
+   * @since 9.1.0
+   */
+  getCaptureState(): Promise<ScreenCaptureState>;
+
+  addListener(
+    eventName: 'captureStateChanged',
+    listenerFunc: (event: ScreenCaptureStateChangeEvent) => void,
   ): Promise<PluginListenerHandle>;
 
   /**
