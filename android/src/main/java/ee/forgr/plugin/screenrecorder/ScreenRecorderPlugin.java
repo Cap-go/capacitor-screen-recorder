@@ -28,10 +28,8 @@ public class ScreenRecorderPlugin extends Plugin {
         final CapgoScrCast.ExternalStopListener externalStopListener = new CapgoScrCast.ExternalStopListener() {
             @Override
             public void onExternalStop(final String path, final String error) {
-                if (activeRecorder == null) {
-                    return;
-                }
                 activeRecorder = null;
+                pendingRecorder = null;
                 final JSObject ret = new JSObject();
                 ret.put("url", RecordingUrl.toJavaScriptUrl(path));
                 if (error != null) {
