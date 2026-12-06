@@ -30,6 +30,7 @@ import dev.bmcreations.scrcast.recorder.notification.NotificationProvider
 import androidx.core.content.ContextCompat
 import ee.forgr.plugin.screenrecorder.CapgoScrCast
 import ee.forgr.plugin.screenrecorder.MediaRecorderPrepare
+import ee.forgr.plugin.screenrecorder.RecordingServiceStartPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
@@ -309,6 +310,9 @@ class CapgoRecorderService : Service() {
         requestData = data
 
         if (options.startDelayMs > 0) {
+            if (RecordingServiceStartPolicy.shouldPromoteBeforeCountdown(options.startDelayMs)) {
+                startForegroundRecording(ensureNotificationProvider().get(state))
+            }
             options.startDelayMs.countdown(
                 repeatMillis = 1_000,
                 onTick = { state = RecordingState.Delay((it / 1000).toInt() + 1) },
