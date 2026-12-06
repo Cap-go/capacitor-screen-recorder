@@ -1,0 +1,8 @@
+Android 15 (API 35) emulator, sdk_gphone64_arm64, example app with recordAudio true, plugin at main b4f66cf:
+12-06 13:50:44.127  2537  2537 E AndroidRuntime: FATAL EXCEPTION: main
+12-06 13:50:44.127  2537  2537 E AndroidRuntime: Process: app.capgo.screen.recorder, PID: 2537
+12-06 13:50:44.127  2537  2537 E AndroidRuntime: java.lang.SecurityException: Starting FGS with type microphone callerApp=ProcessRecord{2d893b6 2537:app.capgo.screen.recorder/u0a207} targetSDK=37 requires permissions: all of the permissions allOf=true [android.permission.FOREGROUND_SERVICE_MICROPHONE] any of the permissions allOf=false [android.permission.CAPTURE_AUDIO_HOTWORD, android.permission.CAPTURE_AUDIO_OUTPUT, android.permission.CAPTURE_MEDIA_OUTPUT, android.permission.CAPTURE_TUNER_AUDIO_INPUT, android.permission.CAPTURE_VOICE_COMMUNICATION_OUTPUT, android.permission.RECORD_AUDIO]  and the app must be in the eligible state/exemptions to access the foreground only permission
+12-06 13:50:44.127  2537  2537 E AndroidRuntime: 	at android.app.Service.startForeground(Service.java:863)
+12-06 13:50:44.127  2537  2537 E AndroidRuntime: 	at ee.forgr.plugin.screenrecorder.service.CapgoRecorderService.startForegroundRecording(CapgoRecorderService.kt:241)
+12-06 13:50:44.127  2537  2537 E AndroidRuntime: 	at ee.forgr.plugin.screenrecorder.service.CapgoRecorderService$recordInternal$1.invokeSuspend(CapgoRecorderService.kt:305)
+12-06 13:50:44.363   563  3018 I ActivityManager: Process app.capgo.screen.recorder (pid 2537) has died: fg  TOP

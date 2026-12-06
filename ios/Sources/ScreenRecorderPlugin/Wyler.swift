@@ -58,6 +58,10 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
     private var audioWriterInput: AVAssetWriterInput?
     private var audioTrackMixer: ReplayKitAudioTrackMixer?
     private let audioMixerQueue = DispatchQueue(label: "CapgoScreenRecorder.audioMixer")
+    /// Mixed audio waiting for the writer (before the session starts or while the input is busy).
+    /// Only touched on `audioMixerQueue`.
+    private var pendingAudioSamples: [CMSampleBuffer] = []
+    private let maxPendingAudioSamples = 256
     private var saveToCameraRoll = false
     private var recordAudio = false
     private var videoFormat: VideoContainerFormat = .mp4
@@ -70,6 +74,8 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
     private let stateLock = NSLock()
     /// Fired when recording ends without `stoprecording()` being called.
     public var onExternalStop: ((URL?, Error?) -> Void)?
+    /// When true, the local file at stop is left on disk so the caller can read it from the returned URL.
+    public var preserveOutputFileForCaller = false
     let recorder = RPScreenRecorder.shared()
 
     public func startRecording(to outputURL: URL? = nil,
@@ -128,6 +134,7 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
         videoWriterInput = nil
         audioWriterInput = nil
         audioTrackMixer = nil
+        audioMixerQueue.sync { pendingAudioSamples.removeAll() }
         videoOutputURL = nil
         didCreateOutputFile = false
     }
@@ -255,17 +262,13 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
             case .audioApp:
                 if self.recordAudio, let mixer = self.audioTrackMixer {
                     self.audioMixerQueue.sync {
-                        for sample in mixer.handleApp(sampleBuffer) {
-                            self.add(sample: sample, to: self.audioWriterInput)
-                        }
+                        self.enqueueAudio(mixer.handleApp(sampleBuffer))
                     }
                 }
             case .audioMic:
                 if self.recordAudio, let mixer = self.audioTrackMixer {
                     self.audioMixerQueue.sync {
-                        for sample in mixer.handleMic(sampleBuffer) {
-                            self.add(sample: sample, to: self.audioWriterInput)
-                        }
+                        self.enqueueAudio(mixer.handleMic(sampleBuffer))
                     }
                 }
             default:
@@ -305,24 +308,42 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
         if self.videoWriter?.status == AVAssetWriter.Status.unknown {
             self.videoWriter?.startWriting()
             self.videoWriter?.startSession(atSourceTime: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
-        } else if self.videoWriter?.status == AVAssetWriter.Status.writing &&
-                    self.videoWriterInput?.isReadyForMoreMediaData == true {
+        }
+        // Append the frame that started the session too, so video and audio start together.
+        if self.videoWriter?.status == AVAssetWriter.Status.writing &&
+            self.videoWriterInput?.isReadyForMoreMediaData == true {
             self.videoWriterInput?.append(sampleBuffer)
             self.videoHasContent = true
         }
     }
 
-    private func add(sample: CMSampleBuffer, to writerInput: AVAssetWriterInput?) {
-        guard let writerInput = writerInput else { return }
-        guard self.videoWriter?.status == .writing else { return }
-        if writerInput.isReadyForMoreMediaData {
+    /// Queues mixed audio and hands it to the writer in order. Samples are never dropped just
+    /// because the session has not started yet or the input is momentarily busy; dropping them
+    /// is what produced audible gaps. Must run on `audioMixerQueue`.
+    private func enqueueAudio(_ samples: [CMSampleBuffer], finishing: Bool = false) {
+        pendingAudioSamples.append(contentsOf: samples)
+        if pendingAudioSamples.count > maxPendingAudioSamples {
+            pendingAudioSamples.removeFirst(pendingAudioSamples.count - maxPendingAudioSamples)
+        }
+        guard let writerInput = audioWriterInput, let writer = videoWriter else { return }
+        var waitedForInput = 0
+        while let sample = pendingAudioSamples.first, writer.status == .writing {
+            if !writerInput.isReadyForMoreMediaData {
+                // While recording, retry on the next callback. When finishing, give the
+                // encoder a short moment instead of losing the tail.
+                guard finishing, waitedForInput < 100 else { return }
+                waitedForInput += 1
+                usleep(5_000)
+                continue
+            }
+            pendingAudioSamples.removeFirst()
             writerInput.append(sample)
         }
     }
 
-    public func stoprecording(handler: @escaping (Error?) -> Void) {
+    public func stoprecording(handler: @escaping (Error?, URL?) -> Void) {
         if isFinalizingExternally || !isRecording {
-            handler(nil)
+            handler(nil, nil)
             return
         }
         stopRequested = true
@@ -331,9 +352,9 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
             let outputURL = self.videoOutputURL
             let didCreate = self.didCreateOutputFile
             let shouldSaveToCameraRoll = self.saveToCameraRoll
-            let complete: (Error?) -> Void = { stopError in
+            let complete: (Error?, URL?) -> Void = { stopError, output in
                 self.isRecording = false
-                handler(stopError)
+                handler(stopError, output)
             }
 
             if let error = error {
@@ -343,15 +364,13 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
                     self.videoWriter?.cancelWriting()
                 }
                 self.deleteOutputFileIfNeeded(outputURL: outputURL, didCreate: didCreate)
-                complete(error)
+                complete(error, nil)
                 return
             }
 
             self.audioMixerQueue.sync {
                 if let mixer = self.audioTrackMixer {
-                    for sample in mixer.drain() {
-                        self.add(sample: sample, to: self.audioWriterInput)
-                    }
+                    self.enqueueAudio(mixer.drain(), finishing: true)
                 }
             }
 
@@ -359,7 +378,7 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
             self.audioWriterInput?.markAsFinished()
 
             guard let writer = self.videoWriter else {
-                complete(nil)
+                complete(nil, outputURL)
                 return
             }
 
@@ -367,7 +386,7 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
                 writer.finishWriting {
                     if let finishError = writer.error {
                         self.deleteOutputFileIfNeeded(outputURL: outputURL, didCreate: didCreate)
-                        complete(finishError)
+                        complete(finishError, nil)
                         return
                     }
                     if shouldSaveToCameraRoll {
@@ -375,21 +394,25 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
                                                                     didCreate: didCreate,
                                                                     handler: complete)
                     } else {
-                        self.deleteOutputFileIfNeeded(outputURL: outputURL, didCreate: didCreate)
-                        complete(nil)
+                        complete(nil, outputURL)
+                        if !self.preserveOutputFileForCaller {
+                            self.deleteOutputFileIfNeeded(outputURL: outputURL, didCreate: didCreate)
+                        }
                     }
                 }
             } else if writer.status == .failed {
                 self.deleteOutputFileIfNeeded(outputURL: outputURL, didCreate: didCreate)
-                complete(writer.error)
+                complete(writer.error, nil)
             } else {
                 if shouldSaveToCameraRoll {
                     self.saveVideoToCameraRollAfterAuthorized(outputURL: outputURL,
                                                                 didCreate: didCreate,
                                                                 handler: complete)
                 } else {
-                    self.deleteOutputFileIfNeeded(outputURL: outputURL, didCreate: didCreate)
-                    complete(nil)
+                    complete(nil, outputURL)
+                    if !self.preserveOutputFileForCaller {
+                        self.deleteOutputFileIfNeeded(outputURL: outputURL, didCreate: didCreate)
+                    }
                 }
             }
         })
@@ -406,7 +429,7 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
 
     private func saveVideoToCameraRollAfterAuthorized(outputURL: URL? = nil,
                                                       didCreate: Bool? = nil,
-                                                      handler: @escaping (Error?) -> Void) {
+                                                      handler: @escaping (Error?, URL?) -> Void) {
         let capturedOutputURL = outputURL ?? self.videoOutputURL
         let capturedDidCreate = didCreate ?? self.didCreateOutputFile
         let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
@@ -423,7 +446,7 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
                                                handler: handler)
                 } else {
                     self.deleteOutputFileIfNeeded(outputURL: capturedOutputURL, didCreate: capturedDidCreate)
-                    handler(ScreenRecorderError.photoLibraryAccessNotGranted)
+                    handler(ScreenRecorderError.photoLibraryAccessNotGranted, nil)
                 }
             })
         }
@@ -431,9 +454,9 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
 
     private func saveVideoToCameraRoll(outputURL: URL?,
                                        didCreate: Bool,
-                                       handler: @escaping (Error?) -> Void) {
+                                       handler: @escaping (Error?, URL?) -> Void) {
         guard let videoOutputURL = outputURL else {
-            return handler(nil)
+            return handler(nil, nil)
         }
 
         PHPhotoLibrary.shared().performChanges({
@@ -441,15 +464,18 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
         }, completionHandler: { success, error in
             if let error = error {
                 self.deleteOutputFileIfNeeded(outputURL: videoOutputURL, didCreate: didCreate)
-                handler(error)
+                handler(error, nil)
             } else if success {
-                self.deleteOutputFileIfNeeded(outputURL: videoOutputURL, didCreate: didCreate)
-                handler(nil)
+                handler(nil, videoOutputURL)
+                if !self.preserveOutputFileForCaller {
+                    self.deleteOutputFileIfNeeded(outputURL: videoOutputURL, didCreate: didCreate)
+                }
             } else {
                 self.deleteOutputFileIfNeeded(outputURL: videoOutputURL, didCreate: didCreate)
                 handler(NSError(domain: "ScreenRecorder",
                                 code: -1,
-                                userInfo: [NSLocalizedDescriptionKey: "Failed to save video to photo library"]))
+                                userInfo: [NSLocalizedDescriptionKey: "Failed to save video to photo library"]),
+                        nil)
             }
         })
     }
@@ -481,9 +507,7 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
         recorder.stopCapture(handler: { _ in
             self.audioMixerQueue.sync {
                 if let mixer = self.audioTrackMixer {
-                    for sample in mixer.drain() {
-                        self.add(sample: sample, to: self.audioWriterInput)
-                    }
+                    self.enqueueAudio(mixer.drain(), finishing: true)
                 }
             }
 

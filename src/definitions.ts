@@ -1,6 +1,30 @@
 import type { PluginListenerHandle } from '@capacitor/core';
 
 /**
+ * Result of {@link ScreenRecorderPlugin.stop}.
+ *
+ * @since 9.1.0
+ */
+export interface ScreenRecorderStopResult {
+  /**
+   * Local URI of the saved recording, ready to read or upload.
+   *
+   * On Android API 33 and newer, a successfully published recording uses a
+   * `content://` MediaStore URI. When publication fails, the plugin returns a
+   * `file://` URI to the app-local copy instead. Older Android versions and
+   * iOS use `file://` when a path is available.
+   *
+   * On iOS the file stays on disk after `stop()` resolves, so your app owns it
+   * and should delete it when finished.
+   *
+   * Empty string when no recording was active or the file path could not be resolved.
+   *
+   * @since 9.1.0
+   */
+  url: string;
+}
+
+/**
  * Payload for the `onStopped` event.
  *
  * Fired when a recording ends without {@link ScreenRecorderPlugin.stop} being
@@ -49,7 +73,9 @@ export interface ScreenCaptureState {
   /**
    * `true` when OS-level screen capture is active. On iOS this covers ReplayKit,
    * the system recorder and mirroring. On Android 15+ it is `true` while this
-   * app's windows are visible in a screen recording.
+   * app's windows are visible in a screen recording that the OS detects.
+   * Android may not report mirroring tools such as scrcpy, so do not use this
+   * as the only protection for sensitive content.
    *
    * @since 9.1.0
    */
@@ -96,7 +122,8 @@ export interface StartRecordingOptions {
 
   /**
    * Whether to save the recording to the device photo library when {@link ScreenRecorderPlugin.stop} is called.
-   * When `false`, the temporary recording file is deleted on stop instead of being saved to Photos.
+   * When `false`, the recording is not added to Photos and the file stays in the app
+   * Documents directory; use the `url` returned by {@link ScreenRecorderPlugin.stop}.
    *
    * iOS only. Android always publishes finished recordings to the media store.
    *
@@ -149,16 +176,21 @@ export interface ScreenRecorderPlugin {
    * camera roll or gallery. On iOS, the system will show a preview of the
    * recording. On Android, the video is saved directly to the gallery.
    *
-   * @returns Promise that resolves when recording stops and the video is saved
-   * @throws Error if stopping the recording fails or no recording is active
+   * Resolves with the URI of the saved file so you can process or upload it
+   * without asking the user to pick it again.
+   *
+   * @returns Promise that resolves with the local recording URI once the video is saved
+   * @throws Error if stopping the recording fails
    * @since 1.0.0
    * @example
    * ```typescript
-   * await ScreenRecorder.stop();
-   * console.log('Recording saved to gallery');
+   * const { url } = await ScreenRecorder.stop();
+   * if (url) {
+   *   await uploadRecording(url);
+   * }
    * ```
    */
-  stop(): Promise<void>;
+  stop(): Promise<ScreenRecorderStopResult>;
 
   /**
    * Listen for recordings that ended without {@link stop} being called.

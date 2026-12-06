@@ -45,6 +45,7 @@ class CapgoScrCast private constructor(
     private var outputFile: File? = null
     private var startListener: StartListener? = null
     private var stopRequested = false
+    private var stopListener: StopListener? = null
     private var sessionGeneration = 0L
 
     private data class SessionCleanupSnapshot(
@@ -123,12 +124,23 @@ class CapgoScrCast private constructor(
                     val deleteEmptyOutput = startPending || error != null
                     val notifyExternalStop =
                         !startPending && sessionActive && !stopRequested
-                    val snapshot = detachSessionSnapshot(deleteEmptyOutput) ?: return
+                    val pendingStop = if (stopRequested) stopListener else null
+                    stopListener = null
+                    val snapshot = detachSessionSnapshot(deleteEmptyOutput)
+                    if (snapshot == null) {
+                        if (pendingStop != null) {
+                            settleStop(pendingStop, error, startPending, null)
+                            stopRequested = false
+                        }
+                        return
+                    }
                     GlobalScope.launch(Dispatchers.IO) {
                         val savedPath = finalizeSessionCleanup(snapshot)
                         withContext(Dispatchers.Main) {
                             try {
-                                if (notifyExternalStop) {
+                                if (pendingStop != null) {
+                                    settleStop(pendingStop, error, startPending, savedPath)
+                                } else if (notifyExternalStop) {
                                     externalStopListener?.onExternalStop(
                                         savedPath,
                                         error?.message,
@@ -177,16 +189,14 @@ class CapgoScrCast private constructor(
     }
 
     fun updateOptions(options: Options) {
-        this.options = resolveVideoSize(applySdkStoragePolicy(options))
+        this.options = applySdkStoragePolicy(options)
     }
 
     fun updateVideoFormat(format: String?) {
         val resolved = VideoFormatResolver.resolve(format)
         fileExtension = resolved.extension
-        options = resolveVideoSize(
-            applySdkStoragePolicy(
-                options.copy(storage = options.storage.copy(outputFormat = resolved.outputFormat)),
-            ),
+        options = applySdkStoragePolicy(
+            options.copy(storage = options.storage.copy(outputFormat = resolved.outputFormat)),
         )
     }
 
@@ -227,13 +237,44 @@ class CapgoScrCast private constructor(
         CapgoRecordingCoordinator.release()
     }
 
-    fun stopRecording() {
+    /**
+     * Requests a stop. Returns false, without invoking [listener], when another stop
+     * is already in progress; the caller must reject its own request in that case.
+     */
+    fun stopRecording(listener: StopListener? = null): Boolean {
+        if (listener != null && (stopListener != null || stopRequested)) {
+            return false
+        }
+        stopListener = listener
         stopRequested = true
         if (recordingSession == null && startListener != null) {
             abandonCanceledPendingStart()
-            return
+            listener?.onFailed(IllegalStateException("Recording stopped before it started"))
+            stopListener = null
+            return true
+        }
+        if (recordingSession == null) {
+            listener?.onStopped(null)
+            stopListener = null
+            stopRequested = false
+            return true
         }
         broadcaster.sendBroadcast(Intent(Action.Stop.name))
+        return true
+    }
+
+    private fun settleStop(
+        listener: StopListener,
+        error: Throwable?,
+        startPending: Boolean,
+        savedPath: String?,
+    ) {
+        when {
+            error != null -> listener.onFailed(error)
+            startPending ->
+                listener.onFailed(IllegalStateException("Recording stopped before it started"))
+            else -> listener.onStopped(savedPath)
+        }
     }
 
     private fun abandonCanceledPendingStart() {
@@ -243,10 +284,6 @@ class CapgoScrCast private constructor(
         }
         notifyStartFailed(IllegalStateException("Recording stopped before it started"))
         stopRequested = false
-    }
-
-    private fun resolveVideoSize(options: Options): Options {
-        return VideoSizeResolver.applyTo(options, metrics.widthPixels, metrics.heightPixels)
     }
 
     private fun resolveOutputFile(): File? {
@@ -261,13 +298,16 @@ class CapgoScrCast private constructor(
         }
         sessionGeneration += 1
         outputFile = file
+        val displayRotation = activity.windowManager.defaultDisplay.rotation
+        val (windowWidth, windowHeight) = RecordingWindowMetrics.currentSize(activity)
+        val sessionOptions = VideoSizeResolver.applyTo(options, windowWidth, windowHeight)
         val session = Intent(activity, CapgoRecorderService::class.java).apply {
             putExtra("code", result.resultCode)
             putExtra("data", result.data)
-            putExtra("options", options)
+            putExtra("options", sessionOptions)
             putExtra("outputFile", file.absolutePath)
             putExtra("dpi", dpi)
-            putExtra("rotation", activity.windowManager.defaultDisplay.rotation)
+            putExtra("rotation", displayRotation)
             putExtra("recordAudio", recordAudio)
             putExtra(EXTRA_SESSION_GENERATION, sessionGeneration)
         }
@@ -382,6 +422,16 @@ class CapgoScrCast private constructor(
 
     interface StartListener {
         fun onStarted()
+        fun onFailed(error: Throwable)
+    }
+
+    /**
+     * Settled once per [stopRecording] call after the session was finalized.
+     * `path` is a `content://` MediaStore URI on API 33+ when publication succeeded,
+     * otherwise an absolute file path, or null when no recording file exists.
+     */
+    interface StopListener {
+        fun onStopped(path: String?)
         fun onFailed(error: Throwable)
     }
 

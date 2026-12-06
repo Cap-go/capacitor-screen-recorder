@@ -109,17 +109,56 @@ public class ScreenRecorderPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void stop(PluginCall call) {
+    public void stop(final PluginCall call) {
+        boolean keptAlive = false;
         try {
             final CapgoScrCast recorder = activeRecorder != null ? activeRecorder : pendingRecorder;
-            if (recorder != null) {
-                recorder.stopRecording();
+            if (recorder == null) {
+                final JSObject ret = new JSObject();
+                ret.put("url", "");
+                call.resolve(ret);
+                return;
             }
-            pendingRecorder = null;
-            activeRecorder = null;
-            call.resolve();
+            call.setKeepAlive(true);
+            keptAlive = true;
+            final boolean accepted = recorder.stopRecording(
+                new CapgoScrCast.StopListener() {
+                    @Override
+                    public void onStopped(final String path) {
+                        clearRecorder(recorder);
+                        final JSObject ret = new JSObject();
+                        ret.put("url", RecordingUrl.toJavaScriptUrl(path));
+                        call.resolve(ret);
+                        call.release(bridge);
+                    }
+
+                    @Override
+                    public void onFailed(final Throwable error) {
+                        clearRecorder(recorder);
+                        final Exception exception = error instanceof Exception ? (Exception) error : new Exception(error);
+                        call.reject("Could not stop screen recording", exception);
+                        call.release(bridge);
+                    }
+                }
+            );
+            if (!accepted) {
+                call.reject("Could not stop screen recording", new IllegalStateException("Stop already in progress"));
+                call.release(bridge);
+            }
         } catch (final Exception e) {
             call.reject("Could not stop screen recording", e);
+            if (keptAlive) {
+                call.release(bridge);
+            }
+        }
+    }
+
+    private void clearRecorder(final CapgoScrCast recorder) {
+        if (activeRecorder == recorder) {
+            activeRecorder = null;
+        }
+        if (pendingRecorder == recorder) {
+            pendingRecorder = null;
         }
     }
 

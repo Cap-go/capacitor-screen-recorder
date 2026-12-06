@@ -31,7 +31,7 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 ## Key features
 
 - **Start**: `start()` begins recording after the system consent prompt.
-- **Stop**: `stop()` ends the recording.
+- **Stop**: `stop()` ends the recording and resolves with `{ url }`, the saved file, so you can process or upload it without a manual picker (`content://` MediaStore URI on Android 13+, `file://` elsewhere).
 - **Audio**: set `recordAudio` to capture sound with the video.
 - **Native capture**: ReplayKit on iOS, saved to the Photos library, and MediaProjection on Android.
 - **Capture detection**: `getCaptureState()` and `captureStateChanged` when the OS records the screen (iOS; Android 15+).
@@ -39,18 +39,33 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 
 ## Detect screen capture
 
-Know when the OS records or mirrors the screen, so you can hide sensitive content like codes or card numbers. Works on iOS and Android 15+ (older Android reports `false`).
+Know when the OS records or mirrors the screen, so you can hide sensitive content like codes or card numbers. On iOS this covers ReplayKit, the system recorder and AirPlay mirroring. On Android 15+ it reports screen recordings that the OS detects; mirroring tools such as scrcpy may not be reported, so do not rely on it as your only protection. Older Android always reports `false`.
+
+```css
+body.hide-sensitive .sensitive {
+  visibility: hidden;
+}
+```
 
 ```typescript
 import { ScreenRecorder } from '@capgo/capacitor-screen-recorder';
 
 const hideSensitive = (hidden: boolean) => document.body.classList.toggle('hide-sensitive', hidden);
 
-hideSensitive((await ScreenRecorder.getCaptureState()).isCaptured);
-await ScreenRecorder.addListener('captureStateChanged', ({ isCaptured }) => hideSensitive(isCaptured));
+// Subscribe first so a change during the initial read is not missed.
+let gotEvent = false;
+await ScreenRecorder.addListener('captureStateChanged', ({ isCaptured }) => {
+  gotEvent = true;
+  hideSensitive(isCaptured);
+});
+
+const { isCaptured } = await ScreenRecorder.getCaptureState();
+if (!gotEvent) {
+  hideSensitive(isCaptured);
+}
 ```
 
-Guide: https://capgo.app/docs/plugins/screen-recorder/capture-state/
+More in the [plugin documentation](https://capgo.app/docs/plugins/screen-recorder/).
 
 ## Documentation
 
@@ -117,7 +132,10 @@ Add these permissions in your `AndroidManifest.xml`:
 <uses-permission android:name="android.permission.RECORD_AUDIO" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 ```
+
+The plugin manifest already declares the three `FOREGROUND_SERVICE*` permissions, so they are merged into your app automatically. `FOREGROUND_SERVICE_MICROPHONE` is required on Android 14+ when `recordAudio` is true.
 
 ### Add JitPack Repository
 Add JitPack repository to your Android app's build.gradle (android/app/build.gradle):
@@ -204,7 +222,7 @@ starts immediately after permission is granted.
 ### stop()
 
 ```typescript
-stop() => Promise<void>
+stop() => Promise<ScreenRecorderStopResult>
 ```
 
 Stop the current screen recording.
@@ -212,6 +230,11 @@ Stop the current screen recording.
 Stops the active screen recording and saves the video to the device's
 camera roll or gallery. On iOS, the system will show a preview of the
 recording. On Android, the video is saved directly to the gallery.
+
+Resolves with the URI of the saved file so you can process or upload it
+without asking the user to pick it again.
+
+**Returns:** <code>Promise&lt;<a href="#screenrecorderstopresult">ScreenRecorderStopResult</a>&gt;</code>
 
 **Since:** 1.0.0
 
@@ -309,11 +332,20 @@ Get the native Capacitor plugin version.
 
 Options for {@link ScreenRecorderPlugin.start}.
 
-| Prop                   | Type                                                                                                                | Description                                                                                                                                                                                                                                                                            | Default            | Since |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ | ----- |
-| **`recordAudio`**      | <code>boolean</code>                                                                                                | Whether to record audio along with the screen video.                                                                                                                                                                                                                                   | <code>false</code> | 1.0.0 |
-| **`format`**           | <code><a href="#screenrecordervideoformat">ScreenRecorderVideoFormat</a> \| 'video/mp4' \| 'video/quicktime'</code> | Video container format for the saved recording. Accepts `mp4`, `mov`, or MIME types `video/mp4` and `video/quicktime`. iOS supports both `mp4` and `mov`. Android records MPEG-4 (`.mp4`) regardless of this value.                                                                    | <code>'mp4'</code> | 8.3.0 |
-| **`saveToCameraRoll`** | <code>boolean</code>                                                                                                | Whether to save the recording to the device photo library when {@link ScreenRecorderPlugin.stop} is called. When `false`, the temporary recording file is deleted on stop instead of being saved to Photos. iOS only. Android always publishes finished recordings to the media store. | <code>true</code>  | 9.0.1 |
+| Prop                   | Type                                                                                                                | Description                                                                                                                                                                                                                                                                                                                                               | Default            | Since |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ | ----- |
+| **`recordAudio`**      | <code>boolean</code>                                                                                                | Whether to record audio along with the screen video.                                                                                                                                                                                                                                                                                                      | <code>false</code> | 1.0.0 |
+| **`format`**           | <code><a href="#screenrecordervideoformat">ScreenRecorderVideoFormat</a> \| 'video/mp4' \| 'video/quicktime'</code> | Video container format for the saved recording. Accepts `mp4`, `mov`, or MIME types `video/mp4` and `video/quicktime`. iOS supports both `mp4` and `mov`. Android records MPEG-4 (`.mp4`) regardless of this value.                                                                                                                                       | <code>'mp4'</code> | 8.3.0 |
+| **`saveToCameraRoll`** | <code>boolean</code>                                                                                                | Whether to save the recording to the device photo library when {@link ScreenRecorderPlugin.stop} is called. When `false`, the recording is not added to Photos and the file stays in the app Documents directory; use the `url` returned by {@link ScreenRecorderPlugin.stop}. iOS only. Android always publishes finished recordings to the media store. | <code>true</code>  | 9.0.1 |
+
+
+#### ScreenRecorderStopResult
+
+Result of {@link ScreenRecorderPlugin.stop}.
+
+| Prop      | Type                | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Since |
+| --------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| **`url`** | <code>string</code> | Local URI of the saved recording, ready to read or upload. On Android API 33 and newer, a successfully published recording uses a `content://` MediaStore URI. When publication fails, the plugin returns a `file://` URI to the app-local copy instead. Older Android versions and iOS use `file://` when a path is available. On iOS the file stays on disk after `stop()` resolves, so your app owns it and should delete it when finished. Empty string when no recording was active or the file path could not be resolved. | 9.1.0 |
 
 
 #### PluginListenerHandle
@@ -342,9 +374,9 @@ interrupted capture (iOS, for example an incoming call).
 
 Whether the system is currently recording or mirroring the device screen.
 
-| Prop             | Type                 | Description                                                                                                                                                                                             | Since |
-| ---------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
-| **`isCaptured`** | <code>boolean</code> | `true` when OS-level screen capture is active. On iOS this covers ReplayKit, the system recorder and mirroring. On Android 15+ it is `true` while this app's windows are visible in a screen recording. | 9.1.0 |
+| Prop             | Type                 | Description                                                                                                                                                                                                                                                                                                                                         | Since |
+| ---------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| **`isCaptured`** | <code>boolean</code> | `true` when OS-level screen capture is active. On iOS this covers ReplayKit, the system recorder and mirroring. On Android 15+ it is `true` while this app's windows are visible in a screen recording that the OS detects. Android may not report mirroring tools such as scrcpy, so do not use this as the only protection for sensitive content. | 9.1.0 |
 
 
 #### ScreenCaptureStateChangeEvent
