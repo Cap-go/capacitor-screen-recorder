@@ -278,10 +278,10 @@ called: the user stopped capture from the system UI (Android "Stop sharing"),
 the recorder hit a limit (max duration or max file size), or the system
 interrupted capture (iOS, for example an incoming call).
 
-| Prop        | Type                | Description                                                                                                        | Since |
-| ----------- | ------------------- | ------------------------------------------------------------------------------------------------------------------ | ----- |
-| **`url`**   | <code>string</code> | Local URI of the finished recording (`file://` on Android). Empty string when the file path could not be resolved. | 8.4.0 |
-| **`error`** | <code>string</code> | Error message when the recording ended with a failure.                                                             | 8.4.0 |
+| Prop        | Type                | Description                                                                                                                                                                                                                                                                                                                                                         | Since |
+| ----------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| **`url`**   | <code>string</code> | Local URI of the finished recording. On Android API 33 and newer, a successfully published recording uses a `content://` MediaStore URI. When publication fails, the plugin may return a `file://` URI to the app-local copy instead. Older Android versions and iOS use `file://` when a path is available. Empty string when the file path could not be resolved. | 8.4.0 |
+| **`error`** | <code>string</code> | Error message when the recording ended with a failure.                                                                                                                                                                                                                                                                                                              | 8.4.0 |
 
 
 ### Type Aliases

@@ -46,7 +46,7 @@ object RecordingMediaStore {
                 put(MediaStore.Video.Media.IS_PENDING, 0)
             }
             val updatedRows = resolver.update(itemUri, published, null, null)
-            if (updatedRows <= 0) {
+            if (updatedRows != 1) {
                 resolver.delete(itemUri, null, null)
                 return null
             }

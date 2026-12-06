@@ -12,7 +12,13 @@ import type { PluginListenerHandle } from '@capacitor/core';
  */
 export interface ScreenRecorderStoppedEvent {
   /**
-   * Local URI of the finished recording (`file://` on Android).
+   * Local URI of the finished recording.
+   *
+   * On Android API 33 and newer, a successfully published recording uses a
+   * `content://` MediaStore URI. When publication fails, the plugin may return
+   * a `file://` URI to the app-local copy instead. Older Android versions and
+   * iOS use `file://` when a path is available.
+   *
    * Empty string when the file path could not be resolved.
    *
    * @since 8.4.0
