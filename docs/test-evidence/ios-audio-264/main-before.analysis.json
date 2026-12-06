@@ -1,0 +1,70 @@
+{
+ "file": "main-before.mp4",
+ "streams": [
+  {
+   "index": 0,
+   "codec_name": "h264",
+   "codec_type": "video",
+   "width": 320,
+   "height": 240,
+   "r_frame_rate": "30/1",
+   "start_time": "0.033333",
+   "duration": "9.900000",
+   "nb_frames": "297"
+  },
+  {
+   "index": 1,
+   "codec_name": "aac",
+   "codec_type": "audio",
+   "sample_rate": "48000",
+   "channels": 2,
+   "r_frame_rate": "0/0",
+   "start_time": "0.000000",
+   "duration": "13.153625",
+   "nb_frames": "624"
+  }
+ ],
+ "audio_seconds_decoded": 13.168,
+ "audio_duration": 13.153625,
+ "video_duration": 9.9,
+ "video_start": 0.033333,
+ "audio_start": 0.0,
+ "peak": 1.3593789339065552,
+ "clipped_samples": 25710,
+ "windows_20ms": 628,
+ "snr_db_median": 39.0,
+ "snr_db_p5": -32.8,
+ "windows_snr_below_20db": 294,
+ "windows_silent_rms_below_0.01": 0,
+ "click_samples_d1_over_clean_max": 178579,
+ "tone_amp": {
+  "440Hz@0.5-3.5s": 0.0444,
+  "440Hz@4.2-5.8s": 0.0232,
+  "440Hz@6.5-9.5s": 0.0585,
+  "1000Hz@0.5-3.5s": 0.0009,
+  "1000Hz@4.2-5.8s": 0.0011,
+  "1000Hz@6.5-9.5s": 0.0003
+ },
+ "mic_1khz_timing_drift_ms_per_block": [
+  0.0,
+  0.271,
+  0.173,
+  0.361,
+  0.352,
+  0.505,
+  0.195,
+  0.334,
+  0.674,
+  0.692,
+  0.266,
+  0.07,
+  0.14
+ ],
+ "flash_times_s": [
+  1.9,
+  4.9,
+  7.9
+ ],
+ "beep_times_s": [],
+ "av_offset_ms_audio_minus_video": []
+}

@@ -2,861 +2,451 @@ import AVFoundation
 import CoreMedia
 import os
 
-private struct QueuedMic {
-    let buffer: CMSampleBuffer
-    var consumedFrames: Int
-}
-
+/// Mixes ReplayKit app audio and microphone audio into one continuous PCM stream for a single
+/// AVAssetWriter audio input.
+///
+/// ReplayKit hands the two sources over in different formats: app audio is usually 44.1 kHz
+/// big-endian Int16 delivered in large bursts, the microphone is usually 48 kHz (or 44.1 kHz)
+/// little-endian Int16 mono delivered in ~1024 frame chunks. Every source is decoded according to
+/// its own AudioStreamBasicDescription (endianness, sample type, layout), resampled with a
+/// persistent converter so filter state survives buffer boundaries, and placed on one 48 kHz
+/// timeline derived from the buffer presentation timestamps. Frames are emitted in order with
+/// contiguous timestamps, so the writer never sees overlapping samples, format changes or gaps.
 final class ReplayKitAudioTrackMixer {
-    private var micQueue: [QueuedMic] = []
-    private var pendingAppQueue: [CMSampleBuffer] = []
-    private var referenceAppBuffer: CMSampleBuffer?
-    private let maxMicQueueSize = 128
-    private let maxPendingAppQueueSize = 128
+    static let outputSampleRate: Double = 48_000
+    static let outputChannels = 2
+
+    private static let logger = Logger(subsystem: "CapgoScreenRecorder", category: "ReplayKitAudioMixer")
+    private static let maxFramesPerOutputBuffer = 4_096
+
+    /// Leading silence before the first audio sample. The writer session starts on the first
+    /// video frame and trims audio before it, so this only protects early app audio bursts whose
+    /// timestamps are older than the first microphone buffer.
+    private let prerollFrames: Int64
+    /// How far the newest source may run ahead of a silent source before audio is emitted
+    /// without it. ReplayKit app audio arrives in bursts of up to ~0.5 s.
+    private let maxLatencyFrames: Int64
+    /// Timestamp jump treated as a real discontinuity (source paused) instead of clock jitter.
+    private let resyncThresholdFrames: Int64
+
+    private let appSource = MixerSource(name: "app")
+    private let micSource = MixerSource(name: "mic")
+    private var anchor: CMTime?
+    private var emittedFrame: Int64 = 0
+    /// Interleaved stereo Float32 frames starting at `emittedFrame`.
+    private var bus: [Float] = []
+    private var outputFormat: CMAudioFormatDescription?
+
+    init(prerollSeconds: Double = 0.5, maxLatencySeconds: Double = 1.0, resyncThresholdSeconds: Double = 0.1) {
+        prerollFrames = Int64(prerollSeconds * Self.outputSampleRate)
+        maxLatencyFrames = Int64(maxLatencySeconds * Self.outputSampleRate)
+        resyncThresholdFrames = Int64(resyncThresholdSeconds * Self.outputSampleRate)
+    }
 
     // Satisfies SwiftLint required_deinit without custom teardown logic.
     deinit {
         // No teardown required; this deinit exists only for SwiftLint compliance.
     }
 
-    func handleMic(_ sampleBuffer: CMSampleBuffer) -> [CMSampleBuffer] {
-        micQueue.append(QueuedMic(buffer: sampleBuffer, consumedFrames: 0))
-        var outputs: [CMSampleBuffer] = []
-        while micQueue.count > maxMicQueueSize {
-            let queuedMic = micQueue.removeFirst()
-            if let normalized = Self.micTailForWriter(queuedMic, reference: referenceAppBuffer) {
-                outputs.append(normalized)
-            }
-        }
-        outputs.append(contentsOf: emitReadySamples())
-        return outputs
-    }
-
     func handleApp(_ sampleBuffer: CMSampleBuffer) -> [CMSampleBuffer] {
-        if referenceAppBuffer == nil {
-            referenceAppBuffer = sampleBuffer
-        }
-        pendingAppQueue.append(sampleBuffer)
-        var outputs: [CMSampleBuffer] = []
-        while pendingAppQueue.count > maxPendingAppQueueSize {
-            _ = pendingAppQueue.removeFirst()
-        }
-        outputs.append(contentsOf: emitReadySamples())
-        return outputs
+        ingest(sampleBuffer, into: appSource)
+        return emit(flush: false)
     }
 
+    func handleMic(_ sampleBuffer: CMSampleBuffer) -> [CMSampleBuffer] {
+        ingest(sampleBuffer, into: micSource)
+        return emit(flush: false)
+    }
+
+    /// Flushes everything buffered, including converter tails, as contiguous output.
     func drain() -> [CMSampleBuffer] {
+        for source in [appSource, micSource] {
+            if let frames = source.flushConverter() {
+                place(frames, from: source)
+            }
+        }
+        return emit(flush: true)
+    }
+
+    private func ingest(_ sampleBuffer: CMSampleBuffer, into source: MixerSource) {
+        guard CMSampleBufferDataIsReady(sampleBuffer), CMSampleBufferGetNumSamples(sampleBuffer) > 0 else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard pts.isValid else { return }
+        guard let decoded = AudioSampleDecoder.decodeStereo(sampleBuffer) else {
+            Self.logger.error("Unsupported \(source.name, privacy: .public) audio format, buffer skipped")
+            return
+        }
+
+        if anchor == nil {
+            // Keep the anchor on the 48 kHz grid so every output timestamp is exact and contiguous.
+            let start = CMTimeSubtract(pts, CMTime(value: prerollFrames, timescale: CMTimeScale(Self.outputSampleRate)))
+            anchor = CMTimeConvertScale(start, timescale: CMTimeScale(Self.outputSampleRate), method: .roundHalfAwayFromZero)
+        }
+        let expectedFrame = frameIndex(for: pts)
+
+        if let next = source.nextFrame {
+            // A source keeps its own continuous frame counter so per-buffer rounding never adds
+            // up to drift or gaps; only a real jump in timestamps re-anchors it.
+            if abs(expectedFrame - next) > resyncThresholdFrames {
+                source.reset()
+                source.nextFrame = expectedFrame
+            }
+        } else {
+            source.nextFrame = expectedFrame
+        }
+
+        guard let frames = source.resample(decoded.samples, sampleRate: decoded.sampleRate) else { return }
+        place(frames, from: source)
+    }
+
+    private func place(_ frames: [Float], from source: MixerSource) {
+        guard var start = source.nextFrame else { return }
+        let frameCount = frames.count / Self.outputChannels
+        source.nextFrame = start + Int64(frameCount)
+        var skip = 0
+        if start < emittedFrame {
+            // Late data for a span already written; drop only the overlapping part.
+            skip = Int(min(Int64(frameCount), emittedFrame - start))
+            start = emittedFrame
+        }
+        let remaining = frameCount - skip
+        guard remaining > 0 else { return }
+
+        let offset = Int(start - emittedFrame) * Self.outputChannels
+        let needed = offset + remaining * Self.outputChannels
+        if bus.count < needed {
+            bus.append(contentsOf: repeatElement(0, count: needed - bus.count))
+        }
+        let sourceOffset = skip * Self.outputChannels
+        for index in 0..<(remaining * Self.outputChannels) {
+            bus[offset + index] += frames[sourceOffset + index]
+        }
+    }
+
+    private func readyFrame(flush: Bool) -> Int64 {
+        let ends = [appSource.nextFrame, micSource.nextFrame].compactMap { $0 }
+        guard let newest = ends.max() else { return emittedFrame }
+        let busEnd = emittedFrame + Int64(bus.count / Self.outputChannels)
+        if flush {
+            return max(emittedFrame, busEnd)
+        }
+        let bothCovered = ends.count == 2 ? (ends.min() ?? emittedFrame) : emittedFrame
+        let ready = max(bothCovered, newest - maxLatencyFrames)
+        return min(max(emittedFrame, ready), busEnd)
+    }
+
+    private func emit(flush: Bool) -> [CMSampleBuffer] {
+        guard let anchor = anchor else { return [] }
         var outputs: [CMSampleBuffer] = []
-        while !micQueue.isEmpty || !pendingAppQueue.isEmpty {
-            let remainingCount = micQueue.count + pendingAppQueue.count
-            outputs.append(contentsOf: emitReadySamples())
-            if micQueue.count + pendingAppQueue.count == remainingCount {
-                break
+        let target = readyFrame(flush: flush)
+        while emittedFrame < target {
+            let count = Int(min(Int64(Self.maxFramesPerOutputBuffer), target - emittedFrame))
+            let sampleCount = count * Self.outputChannels
+            let chunk = bus[0..<sampleCount].map { max(-1, min(1, $0)) }
+            bus.removeFirst(sampleCount)
+            let pts = CMTimeAdd(anchor, CMTime(value: emittedFrame, timescale: CMTimeScale(Self.outputSampleRate)))
+            emittedFrame += Int64(count)
+            if let buffer = makeSampleBuffer(chunk, frameCount: count, presentationTime: pts) {
+                outputs.append(buffer)
             }
         }
-
-        var remaining: [(CMTime, CMSampleBuffer)] = []
-        for queuedMic in micQueue {
-            if let normalized = Self.micTailForWriter(queuedMic, reference: referenceAppBuffer) {
-                remaining.append((Self.startTime(of: normalized), normalized))
-            }
-        }
-        for app in pendingAppQueue {
-            remaining.append((Self.startTime(of: app), app))
-        }
-        remaining.sort { CMTimeCompare($0.0, $1.0) < 0 }
-        outputs.append(contentsOf: remaining.map(\.1))
-
-        micQueue.removeAll()
-        pendingAppQueue.removeAll()
         return outputs
     }
 
-    private func emitReadySamples() -> [CMSampleBuffer] {
-        var outputs: [CMSampleBuffer] = []
-
-        while let queuedMic = micQueue.first {
-            let nextAppStart = pendingAppQueue.first.map { Self.startTime(of: $0) }
-            guard let appStart = nextAppStart else { break }
-            if CMTimeCompare(Self.endTime(of: queuedMic.buffer, consumedFrames: queuedMic.consumedFrames), appStart) <= 0 {
-                micQueue.removeFirst()
-                if let normalized = Self.micTailForWriter(queuedMic, reference: referenceAppBuffer) {
-                    outputs.append(normalized)
-                }
-            } else {
-                break
-            }
-        }
-
-        while let app = pendingAppQueue.first,
-              let queuedMic = micQueue.first,
-              Self.rangesOverlap(queuedMic, app) {
-            if let leadingMic = Self.flushLeadingMicOnly(queuedMic: &micQueue[0], app: app, reference: referenceAppBuffer) {
-                outputs.append(leadingMic)
-                continue
-            }
-            if let result = ReplayKitAudioMixer.mix(
-                app: app,
-                mic: queuedMic.buffer,
-                micFrameOffset: queuedMic.consumedFrames
-            ) {
-                pendingAppQueue.removeFirst()
-                outputs.append(result.sample)
-                if result.micFramesConsumed >= CMSampleBufferGetNumSamples(queuedMic.buffer) {
-                    micQueue.removeFirst()
-                } else {
-                    micQueue[0].consumedFrames = result.micFramesConsumed
-                }
-            } else {
-                pendingAppQueue.removeFirst()
-                var fallbackSamples: [(CMTime, CMSampleBuffer)] = [
-                    (Self.startTime(of: app), app)
-                ]
-                if let micOverlap = Self.micOverlapSlice(
-                    queuedMic: micQueue[0],
-                    app: app,
-                    reference: referenceAppBuffer
-                ) {
-                    fallbackSamples.append((Self.startTime(of: micOverlap), micOverlap))
-                }
-                fallbackSamples.sort { CMTimeCompare($0.0, $1.0) < 0 }
-                outputs.append(contentsOf: fallbackSamples.map(\.1))
-                Self.advanceMicPastOverlap(queuedMic: &micQueue[0], app: app)
-                if micQueue[0].consumedFrames >= CMSampleBufferGetNumSamples(micQueue[0].buffer) {
-                    micQueue.removeFirst()
-                }
-            }
-        }
-
-        while let app = pendingAppQueue.first {
-            if let queuedMic = micQueue.first {
-                if CMTimeCompare(Self.startTime(of: queuedMic.buffer, consumedFrames: queuedMic.consumedFrames),
-                                Self.endTime(of: app)) > 0 {
-                    pendingAppQueue.removeFirst()
-                    outputs.append(app)
-                } else {
-                    break
-                }
-            } else {
-                pendingAppQueue.removeFirst()
-                outputs.append(app)
-            }
-        }
-
-        return outputs
+    private func frameIndex(for pts: CMTime) -> Int64 {
+        guard let anchor = anchor else { return 0 }
+        let seconds = CMTimeGetSeconds(CMTimeSubtract(pts, anchor))
+        return Int64((seconds * Self.outputSampleRate).rounded())
     }
 
-    private static func startTime(of buffer: CMSampleBuffer, consumedFrames: Int = 0) -> CMTime {
-        guard consumedFrames > 0 else {
-            return CMSampleBufferGetPresentationTimeStamp(buffer)
-        }
-        let sampleRate = sampleRate(of: buffer)
-        let consumedDuration = CMTime(value: CMTimeValue(consumedFrames), timescale: CMTimeScale(sampleRate))
-        return CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(buffer), consumedDuration)
-    }
-
-    private static func endTime(of buffer: CMSampleBuffer, consumedFrames: Int = 0) -> CMTime {
-        CMTimeRangeGetEnd(timeRange(of: buffer, consumedFrames: consumedFrames))
-    }
-
-    private static func sampleRate(of buffer: CMSampleBuffer) -> Double {
-        guard let format = CMSampleBufferGetFormatDescription(buffer),
-              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else {
-            return 48_000
-        }
-        return asbd.mSampleRate
-    }
-
-    private static func timeRange(of buffer: CMSampleBuffer, consumedFrames: Int = 0) -> CMTimeRange {
-        let start = startTime(of: buffer, consumedFrames: consumedFrames)
-        let totalFrames = CMSampleBufferGetNumSamples(buffer)
-        let remainingFrames = max(0, totalFrames - consumedFrames)
-        let timescale = CMTimeScale(sampleRate(of: buffer))
-        return CMTimeRange(start: start, duration: CMTime(value: CMTimeValue(remainingFrames), timescale: timescale))
-    }
-
-    private static func rangesOverlap(_ queuedMic: QueuedMic, _ app: CMSampleBuffer) -> Bool {
-        let intersection = CMTimeRangeGetIntersection(
-            timeRange(of: queuedMic.buffer, consumedFrames: queuedMic.consumedFrames),
-            otherRange: timeRange(of: app)
+    private func makeSampleBuffer(_ samples: [Float], frameCount: Int, presentationTime: CMTime) -> CMSampleBuffer? {
+        guard let format = outputFormatDescription() else { return nil }
+        let byteCount = samples.count * MemoryLayout<Float>.size
+        var blockBuffer: CMBlockBuffer?
+        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: byteCount,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: byteCount,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &blockBuffer
         )
-        return intersection.duration.isValid && intersection.duration > .zero
-    }
-
-    private static func flushLeadingMicOnly(
-        queuedMic: inout QueuedMic,
-        app: CMSampleBuffer,
-        reference: CMSampleBuffer?
-    ) -> CMSampleBuffer? {
-        let micRange = timeRange(of: queuedMic.buffer, consumedFrames: queuedMic.consumedFrames)
-        let intersection = CMTimeRangeGetIntersection(micRange, otherRange: timeRange(of: app))
-        guard intersection.duration.isValid, intersection.duration > .zero else { return nil }
-        guard CMTimeCompare(micRange.start, intersection.start) < 0 else { return nil }
-
-        let sampleRate = sampleRate(of: queuedMic.buffer)
-        let bufferStart = CMSampleBufferGetPresentationTimeStamp(queuedMic.buffer)
-        let leadingEndFrame = frameOffset(
-            for: intersection.start,
-            relativeTo: bufferStart,
-            sampleRate: sampleRate
-        )
-        let leadingFrameCount = leadingEndFrame - queuedMic.consumedFrames
-        guard leadingFrameCount > 0 else { return nil }
-
-        guard let leadingSlice = ReplayKitAudioMixer.slice(
-            queuedMic.buffer,
-            fromFrame: queuedMic.consumedFrames,
-            frameCount: leadingFrameCount
-        ) else {
-            return nil
-        }
-
-        queuedMic.consumedFrames = leadingEndFrame
-        return normalizeForWriter(leadingSlice, reference: reference)
-    }
-
-    private static func frameOffset(for time: CMTime, relativeTo start: CMTime, sampleRate: Double) -> Int {
-        let delta = CMTimeSubtract(time, start)
-        return max(0, Int((CMTimeGetSeconds(delta) * sampleRate).rounded()))
-    }
-
-    private static func advanceMicPastOverlap(queuedMic: inout QueuedMic, app: CMSampleBuffer) {
-        let intersection = CMTimeRangeGetIntersection(
-            timeRange(of: queuedMic.buffer, consumedFrames: queuedMic.consumedFrames),
-            otherRange: timeRange(of: app)
-        )
-        guard intersection.duration.isValid, intersection.duration > .zero else { return }
-
-        let sampleRate = sampleRate(of: queuedMic.buffer)
-        let bufferStart = CMSampleBufferGetPresentationTimeStamp(queuedMic.buffer)
-        let endFrame = frameOffset(
-            for: CMTimeRangeGetEnd(intersection),
-            relativeTo: bufferStart,
-            sampleRate: sampleRate
-        )
-        queuedMic.consumedFrames = max(queuedMic.consumedFrames, endFrame)
-    }
-
-    private static func micOverlapSlice(
-        queuedMic: QueuedMic,
-        app: CMSampleBuffer,
-        reference: CMSampleBuffer?
-    ) -> CMSampleBuffer? {
-        let intersection = CMTimeRangeGetIntersection(
-            timeRange(of: queuedMic.buffer, consumedFrames: queuedMic.consumedFrames),
-            otherRange: timeRange(of: app)
-        )
-        guard intersection.duration.isValid, intersection.duration > .zero else { return nil }
-
-        let sampleRate = sampleRate(of: queuedMic.buffer)
-        let bufferStart = CMSampleBufferGetPresentationTimeStamp(queuedMic.buffer)
-        let startFrame = max(
-            queuedMic.consumedFrames,
-            frameOffset(for: intersection.start, relativeTo: bufferStart, sampleRate: sampleRate)
-        )
-        let endFrame = frameOffset(
-            for: CMTimeRangeGetEnd(intersection),
-            relativeTo: bufferStart,
-            sampleRate: sampleRate
-        )
-        let frameCount = endFrame - startFrame
-        guard frameCount > 0 else { return nil }
-
-        guard let overlap = ReplayKitAudioMixer.slice(
-            queuedMic.buffer,
-            fromFrame: startFrame,
-            frameCount: frameCount
-        ) else {
-            return nil
-        }
-        return normalizeForWriter(overlap, reference: reference)
-    }
-
-    private static func micTailForWriter(_ queuedMic: QueuedMic, reference: CMSampleBuffer?) -> CMSampleBuffer? {
-        guard let tail = ReplayKitAudioMixer.slice(queuedMic.buffer, fromFrame: queuedMic.consumedFrames) else {
-            return nil
-        }
-        return normalizeForWriter(tail, reference: reference)
-    }
-
-    private static func normalizeForWriter(_ buffer: CMSampleBuffer, reference: CMSampleBuffer?) -> CMSampleBuffer? {
-        guard let reference = reference else { return buffer }
-        return ReplayKitAudioMixer.matchFormat(buffer, to: reference) ?? buffer
-    }
-}
-
-enum ReplayKitAudioMixer {
-    private static let logger = Logger(subsystem: "CapgoScreenRecorder", category: "ReplayKitAudioMixer")
-
-    struct MixResult {
-        let sample: CMSampleBuffer
-        let micFramesConsumed: Int
-    }
-
-    static func mix(app: CMSampleBuffer, mic: CMSampleBuffer, micFrameOffset: Int = 0) -> MixResult? {
-        guard CMSampleBufferDataIsReady(app), CMSampleBufferDataIsReady(mic) else { return nil }
-
-        guard let appFormat = CMSampleBufferGetFormatDescription(app),
-              let micFormat = CMSampleBufferGetFormatDescription(mic),
-              let appAsbd = CMAudioFormatDescriptionGetStreamBasicDescription(appFormat)?.pointee,
-              let micAsbd = CMAudioFormatDescriptionGetStreamBasicDescription(micFormat)?.pointee,
-              appAsbd.mFormatID == kAudioFormatLinearPCM,
-              micAsbd.mFormatID == kAudioFormatLinearPCM,
-              (appAsbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0,
-              (micAsbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0,
-              (appAsbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0,
-              (micAsbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0,
-              appAsbd.mBitsPerChannel == 16,
-              micAsbd.mBitsPerChannel == 16 else {
-            return nil
-        }
-
-        var micBuffer = mic
-        var effectiveMicOffset = micFrameOffset
-        if micAsbd.mSampleRate != appAsbd.mSampleRate {
-            guard let resampled = resampleMicBuffer(mic, toAppSampleRate: appAsbd.mSampleRate) else {
-                logger.error("Failed to resample microphone audio from \(micAsbd.mSampleRate) Hz to \(appAsbd.mSampleRate) Hz")
-                return nil
-            }
-            micBuffer = resampled
-            effectiveMicOffset = Int(
-                (Double(micFrameOffset) * appAsbd.mSampleRate / micAsbd.mSampleRate).rounded()
-            )
-        }
-
-        guard let micFormat = CMSampleBufferGetFormatDescription(micBuffer),
-              let resampledMicAsbd = CMAudioFormatDescriptionGetStreamBasicDescription(micFormat)?.pointee else {
-            return nil
-        }
-
-        let appRange = timeRange(of: app)
-        let micRange = timeRange(of: micBuffer)
-        let intersection = CMTimeRangeGetIntersection(appRange, otherRange: micRange)
-        guard intersection.duration.isValid, intersection.duration > .zero else { return nil }
-
-        let sampleRate = appAsbd.mSampleRate
-        let micStartFrame = max(
-            effectiveMicOffset,
-            frameOffset(for: intersection.start, relativeTo: micRange.start, sampleRate: sampleRate)
-        )
-        let appStartFrame = frameOffset(for: intersection.start, relativeTo: appRange.start, sampleRate: sampleRate)
-        let mixFrames = frameCount(for: intersection.duration, sampleRate: sampleRate)
-        guard mixFrames > 0 else { return nil }
-
-        let appFrames = CMSampleBufferGetNumSamples(app)
-        let micFrames = CMSampleBufferGetNumSamples(micBuffer)
-        let appAvailable = appFrames - appStartFrame
-        let micAvailable = micFrames - micStartFrame
-        let frames = min(mixFrames, appAvailable, micAvailable)
-        guard frames > 0 else { return nil }
-
-        guard let appBlock = CMSampleBufferGetDataBuffer(app),
-              let micBlock = CMSampleBufferGetDataBuffer(micBuffer) else {
-            return nil
-        }
-
-        guard let output = copyPCMBuffer(app),
-              let outputBlock = CMSampleBufferGetDataBuffer(output) else {
-            return nil
-        }
-
-        let appChannels = Int(appAsbd.mChannelsPerFrame)
-        let micChannels = Int(resampledMicAsbd.mChannelsPerFrame)
-        let appBytesPerFrame = Int(appAsbd.mBytesPerFrame)
-        let micBytesPerFrame = Int(resampledMicAsbd.mBytesPerFrame)
-        let outputBytes = frames * appBytesPerFrame
-        let appByteOffset = appStartFrame * appBytesPerFrame
-        let micByteOffset = micStartFrame * micBytesPerFrame
-        let micBytes = frames * micBytesPerFrame
-
-        var appSamples = [Int16](repeating: 0, count: outputBytes / MemoryLayout<Int16>.size)
-        var micSamples = [Int16](repeating: 0, count: micBytes / MemoryLayout<Int16>.size)
-
-        let appCopyStatus = appSamples.withUnsafeMutableBytes { destination in
-            CMBlockBufferCopyDataBytes(
-                appBlock,
-                atOffset: appByteOffset,
-                dataLength: outputBytes,
-                destination: destination.baseAddress!
-            )
-        }
-        let micCopyStatus = micSamples.withUnsafeMutableBytes { destination in
-            CMBlockBufferCopyDataBytes(
-                micBlock,
-                atOffset: micByteOffset,
-                dataLength: micBytes,
-                destination: destination.baseAddress!
-            )
-        }
-        guard appCopyStatus == noErr, micCopyStatus == noErr else { return nil }
-
-        for frame in 0..<frames {
-            var micAccumulator: Int32 = 0
-            for micChannel in 0..<micChannels {
-                micAccumulator += Int32(micSamples[frame * micChannels + micChannel])
-            }
-            let micSample = micAccumulator / Int32(micChannels)
-            for channel in 0..<appChannels {
-                let index = frame * appChannels + channel
-                let mixed = max(Int32(Int16.min), min(Int32(Int16.max), Int32(appSamples[index]) + micSample))
-                appSamples[index] = Int16(mixed)
-            }
-        }
-
-        let replaceStatus = appSamples.withUnsafeMutableBytes { source in
+        guard blockStatus == noErr, let block = blockBuffer else { return nil }
+        let copyStatus = samples.withUnsafeBytes { source in
             CMBlockBufferReplaceDataBytes(
                 with: source.baseAddress!,
-                blockBuffer: outputBlock,
-                offsetIntoDestination: appByteOffset,
-                dataLength: outputBytes
-            )
-        }
-        guard replaceStatus == noErr else {
-            logger.error("Failed to write mixed PCM into output block buffer")
-            return nil
-        }
-
-        let intersectionEnd = CMTimeRangeGetEnd(intersection)
-        let originalMicStart = CMSampleBufferGetPresentationTimeStamp(mic)
-        let consumedInOriginalMic = max(
-            micFrameOffset,
-            frameOffset(for: intersectionEnd, relativeTo: originalMicStart, sampleRate: micAsbd.mSampleRate)
-        )
-        return MixResult(sample: output, micFramesConsumed: consumedInOriginalMic)
-    }
-
-    private static func resampleMicBuffer(_ mic: CMSampleBuffer, toAppSampleRate targetRate: Double) -> CMSampleBuffer? {
-        guard CMSampleBufferDataIsReady(mic),
-              let formatDesc = CMSampleBufferGetFormatDescription(mic),
-              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointee,
-              asbd.mFormatID == kAudioFormatLinearPCM,
-              (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0,
-              asbd.mBitsPerChannel == 16,
-              asbd.mSampleRate != targetRate,
-              let block = CMSampleBufferGetDataBuffer(mic) else {
-            return nil
-        }
-
-        let channels = AVAudioChannelCount(asbd.mChannelsPerFrame)
-        guard let inputFormat = AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
-            sampleRate: asbd.mSampleRate,
-            channels: channels,
-            interleaved: true
-        ), let outputFormat = AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
-            sampleRate: targetRate,
-            channels: channels,
-            interleaved: true
-        ), let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
-            return nil
-        }
-
-        let inputFrames = CMSampleBufferGetNumSamples(mic)
-        let inputBytes = inputFrames * Int(asbd.mBytesPerFrame)
-        var rawBytes = [UInt8](repeating: 0, count: inputBytes)
-        let copyStatus = rawBytes.withUnsafeMutableBytes { destination in
-            CMBlockBufferCopyDataBytes(
-                block,
-                atOffset: 0,
-                dataLength: inputBytes,
-                destination: destination.baseAddress!
+                blockBuffer: block,
+                offsetIntoDestination: 0,
+                dataLength: byteCount
             )
         }
         guard copyStatus == noErr else { return nil }
 
-        guard let inputPCM = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(inputFrames)),
-              let inputChannelData = inputPCM.int16ChannelData else {
-            return nil
-        }
-        inputPCM.frameLength = AVAudioFrameCount(inputFrames)
-        rawBytes.withUnsafeBytes { source in
-            let samples = source.bindMemory(to: Int16.self)
-            for index in 0..<inputFrames {
-                for channel in 0..<Int(channels) {
-                    inputChannelData[0][index * Int(channels) + channel] = samples[index * Int(channels) + channel]
-                }
-            }
-        }
-
-        let outputFrameCapacity = AVAudioFrameCount(
-            (Double(inputFrames) * targetRate / asbd.mSampleRate).rounded(.up)
-        )
-        guard let outputPCM = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: outputFrameCapacity),
-              let outputChannelData = outputPCM.int16ChannelData else {
-            return nil
-        }
-
-        var conversionError: NSError?
-        var suppliedInput = false
-        let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
-            if suppliedInput {
-                outStatus.pointee = .endOfStream
-                return nil
-            }
-            suppliedInput = true
-            outStatus.pointee = .haveData
-            return inputPCM
-        }
-        converter.convert(to: outputPCM, error: &conversionError, withInputFrom: inputBlock)
-        guard conversionError == nil, outputPCM.frameLength > 0 else { return nil }
-
-        let outputFrames = Int(outputPCM.frameLength)
-        let outputBytesPerFrame = Int(outputFormat.streamDescription.pointee.mBytesPerFrame)
-        let outputBytes = outputFrames * outputBytesPerFrame
-        var outputBytesArray = [UInt8](repeating: 0, count: outputBytes)
-        outputBytesArray.withUnsafeMutableBytes { destination in
-            let samples = destination.bindMemory(to: Int16.self)
-            for index in 0..<outputFrames {
-                for channel in 0..<Int(channels) {
-                    samples[index * Int(channels) + channel] = outputChannelData[0][index * Int(channels) + channel]
-                }
-            }
-        }
-
-        var outputBlockBuffer: CMBlockBuffer?
-        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+        var sampleBuffer: CMSampleBuffer?
+        let createStatus = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
             allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: outputBytes,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: outputBytes,
-            flags: 0,
-            blockBufferOut: &outputBlockBuffer
+            dataBuffer: block,
+            formatDescription: format,
+            sampleCount: frameCount,
+            presentationTimeStamp: presentationTime,
+            packetDescriptions: nil,
+            sampleBufferOut: &sampleBuffer
         )
-        guard blockStatus == noErr, let outputBlock = outputBlockBuffer else { return nil }
+        guard createStatus == noErr else { return nil }
+        return sampleBuffer
+    }
 
-        let replaceStatus = outputBytesArray.withUnsafeMutableBytes { source in
-            CMBlockBufferReplaceDataBytes(
-                with: source.baseAddress!,
-                blockBuffer: outputBlock,
-                offsetIntoDestination: 0,
-                dataLength: outputBytes
-            )
+    private func outputFormatDescription() -> CMAudioFormatDescription? {
+        if let outputFormat = outputFormat {
+            return outputFormat
         }
-        guard replaceStatus == noErr else { return nil }
-
-        var outputAsbd = asbd
-        outputAsbd.mSampleRate = targetRate
-        var outputFormatDescription: CMAudioFormatDescription?
-        let formatStatus = CMAudioFormatDescriptionCreate(
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: Self.outputSampleRate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: UInt32(MemoryLayout<Float>.size * Self.outputChannels),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(MemoryLayout<Float>.size * Self.outputChannels),
+            mChannelsPerFrame: UInt32(Self.outputChannels),
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var layout = AudioChannelLayout()
+        layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
+        var description: CMAudioFormatDescription?
+        let status = CMAudioFormatDescriptionCreate(
             allocator: kCFAllocatorDefault,
-            asbd: &outputAsbd,
-            layoutSize: 0,
-            layout: nil,
+            asbd: &asbd,
+            layoutSize: MemoryLayout<AudioChannelLayout>.size,
+            layout: &layout,
             magicCookieSize: 0,
             magicCookie: nil,
             extensions: nil,
-            formatDescriptionOut: &outputFormatDescription
+            formatDescriptionOut: &description
         )
-        guard formatStatus == noErr, let resampledFormat = outputFormatDescription else { return nil }
+        guard status == noErr else { return nil }
+        outputFormat = description
+        return description
+    }
+}
 
-        let timescale = CMTimeScale(targetRate)
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: timescale),
-            presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(mic),
-            decodeTimeStamp: CMSampleBufferGetDecodeTimeStamp(mic)
-        )
-        var outputBuffer: CMSampleBuffer?
-        let createStatus = CMSampleBufferCreate(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: outputBlock,
-            dataReady: true,
-            makeDataReadyCallback: nil,
-            refcon: nil,
-            formatDescription: resampledFormat,
-            sampleCount: outputFrames,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 0,
-            sampleSizeArray: nil,
-            sampleBufferOut: &outputBuffer
-        )
-        guard createStatus == noErr else { return nil }
-        return outputBuffer
+/// One ReplayKit audio source with its own streaming sample rate converter.
+private final class MixerSource {
+    let name: String
+    /// Output timeline frame where the next converted frame belongs.
+    var nextFrame: Int64?
+    private var converter: AVAudioConverter?
+    private var converterInputRate: Double = 0
+
+    init(name: String) {
+        self.name = name
     }
 
-    static func slice(_ buffer: CMSampleBuffer, fromFrame frameOffset: Int, frameCount: Int? = nil) -> CMSampleBuffer? {
-        guard CMSampleBufferDataIsReady(buffer) else { return nil }
-
-        let totalFrames = CMSampleBufferGetNumSamples(buffer)
-        guard frameOffset < totalFrames else { return nil }
-        if frameOffset <= 0, frameCount == nil {
-            return buffer
-        }
-
-        let framesToCopy = min(frameCount ?? (totalFrames - frameOffset), totalFrames - frameOffset)
-        guard framesToCopy > 0 else { return nil }
-
-        guard let format = CMSampleBufferGetFormatDescription(buffer),
-              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
-              asbd.mFormatID == kAudioFormatLinearPCM,
-              (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0,
-              let sourceBlock = CMSampleBufferGetDataBuffer(buffer) else {
-            return nil
-        }
-
-        let bytesPerFrame = Int(asbd.mBytesPerFrame)
-        let byteOffset = frameOffset * bytesPerFrame
-        let remainingBytes = framesToCopy * bytesPerFrame
-        let timescale = CMTimeScale(asbd.mSampleRate)
-
-        var tailBytes = [UInt8](repeating: 0, count: remainingBytes)
-        let copyStatus = tailBytes.withUnsafeMutableBytes { destination in
-            CMBlockBufferCopyDataBytes(
-                sourceBlock,
-                atOffset: byteOffset,
-                dataLength: remainingBytes,
-                destination: destination.baseAddress!
-            )
-        }
-        guard copyStatus == noErr else { return nil }
-
-        var blockBuffer: CMBlockBuffer?
-        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: remainingBytes,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: remainingBytes,
-            flags: 0,
-            blockBufferOut: &blockBuffer
-        )
-        guard blockStatus == noErr, let outputBlock = blockBuffer else { return nil }
-
-        let replaceStatus = tailBytes.withUnsafeMutableBytes { source in
-            CMBlockBufferReplaceDataBytes(
-                with: source.baseAddress!,
-                blockBuffer: outputBlock,
-                offsetIntoDestination: 0,
-                dataLength: remainingBytes
-            )
-        }
-        guard replaceStatus == noErr else { return nil }
-
-        let presentationTimeStamp = CMTimeAdd(
-            CMSampleBufferGetPresentationTimeStamp(buffer),
-            CMTime(value: CMTimeValue(frameOffset), timescale: timescale)
-        )
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: timescale),
-            presentationTimeStamp: presentationTimeStamp,
-            decodeTimeStamp: CMSampleBufferGetDecodeTimeStamp(buffer)
-        )
-        var outputBuffer: CMSampleBuffer?
-        let createStatus = CMSampleBufferCreate(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: outputBlock,
-            dataReady: true,
-            makeDataReadyCallback: nil,
-            refcon: nil,
-            formatDescription: format,
-            sampleCount: framesToCopy,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 0,
-            sampleSizeArray: nil,
-            sampleBufferOut: &outputBuffer
-        )
-        guard createStatus == noErr else { return nil }
-        return outputBuffer
+    // Satisfies SwiftLint required_deinit without custom teardown logic.
+    deinit {
+        // No teardown required; this deinit exists only for SwiftLint compliance.
     }
 
-    static func matchFormat(_ buffer: CMSampleBuffer, to reference: CMSampleBuffer) -> CMSampleBuffer? {
-        guard CMSampleBufferDataIsReady(buffer), CMSampleBufferDataIsReady(reference) else { return nil }
-        guard let bufferFormat = CMSampleBufferGetFormatDescription(buffer),
-              let referenceFormat = CMSampleBufferGetFormatDescription(reference),
-              let bufferAsbd = CMAudioFormatDescriptionGetStreamBasicDescription(bufferFormat)?.pointee,
-              let referenceAsbd = CMAudioFormatDescriptionGetStreamBasicDescription(referenceFormat)?.pointee,
-              bufferAsbd.mFormatID == kAudioFormatLinearPCM,
-              referenceAsbd.mFormatID == kAudioFormatLinearPCM,
-              (bufferAsbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0,
-              (referenceAsbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0,
-              bufferAsbd.mBitsPerChannel == 16,
-              referenceAsbd.mBitsPerChannel == 16,
-              bufferAsbd.mSampleRate == referenceAsbd.mSampleRate else {
+    func reset() {
+        converter?.reset()
+    }
+
+    /// Converts interleaved stereo Float32 at `sampleRate` to interleaved stereo Float32 at 48 kHz.
+    func resample(_ samples: [Float], sampleRate: Double) -> [Float]? {
+        if sampleRate == ReplayKitAudioTrackMixer.outputSampleRate {
+            converter = nil
+            converterInputRate = 0
+            return samples
+        }
+        if converter == nil || converterInputRate != sampleRate {
+            guard let input = Self.format(sampleRate),
+                  let output = Self.format(ReplayKitAudioTrackMixer.outputSampleRate),
+                  let newConverter = AVAudioConverter(from: input, to: output) else {
+                return nil
+            }
+            newConverter.sampleRateConverterQuality = AVAudioQuality.high.rawValue
+            converter = newConverter
+            converterInputRate = sampleRate
+        }
+        guard let converter = converter,
+              let inputBuffer = AudioSampleDecoder.pcmBuffer(samples, format: converter.inputFormat) else {
             return nil
         }
+        return run(converter, input: inputBuffer, endOfStream: false)
+    }
 
-        let bufferChannels = Int(bufferAsbd.mChannelsPerFrame)
-        let referenceChannels = Int(referenceAsbd.mChannelsPerFrame)
-        if bufferChannels == referenceChannels {
-            return buffer
-        }
+    /// Returns the frames still held inside the converter at end of recording.
+    func flushConverter() -> [Float]? {
+        guard let converter = converter else { return nil }
+        let frames = run(converter, input: nil, endOfStream: true)
+        self.converter = nil
+        return frames
+    }
 
-        guard bufferChannels == 1, referenceChannels > 1,
-              let block = CMSampleBufferGetDataBuffer(buffer) else {
-            return nil
-        }
-
-        let frames = CMSampleBufferGetNumSamples(buffer)
-        let inputBytes = frames * Int(bufferAsbd.mBytesPerFrame)
-        let outputBytes = frames * referenceChannels * MemoryLayout<Int16>.size
-        var monoSamples = [Int16](repeating: 0, count: inputBytes / MemoryLayout<Int16>.size)
-        let copyStatus = monoSamples.withUnsafeMutableBytes { destination in
-            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: inputBytes, destination: destination.baseAddress!)
-        }
-        guard copyStatus == noErr else { return nil }
-
-        var stereoSamples = [Int16]()
-        stereoSamples.reserveCapacity(frames * referenceChannels)
-        for frame in 0..<frames {
-            let sample = monoSamples[frame]
-            for _ in 0..<referenceChannels {
-                stereoSamples.append(sample)
+    private func run(_ converter: AVAudioConverter, input: AVAudioPCMBuffer?, endOfStream: Bool) -> [Float]? {
+        let ratio = converter.outputFormat.sampleRate / converter.inputFormat.sampleRate
+        let inputFrames = Double(input?.frameLength ?? 0)
+        let capacity = AVAudioFrameCount((inputFrames * ratio).rounded(.up)) + 1_024
+        var supplied = input == nil
+        var output: [Float] = []
+        while true {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else {
+                return nil
+            }
+            var error: NSError?
+            let status = converter.convert(to: buffer, error: &error) { _, outStatus in
+                if supplied {
+                    // .noDataNow keeps the resampler history so the next buffer continues the
+                    // same waveform; .endOfStream would reset it and click on every buffer.
+                    outStatus.pointee = endOfStream ? .endOfStream : .noDataNow
+                    return nil
+                }
+                supplied = true
+                outStatus.pointee = .haveData
+                return input
+            }
+            if status == .error || error != nil {
+                return nil
+            }
+            output.append(contentsOf: AudioSampleDecoder.interleaved(buffer))
+            if status != .haveData || buffer.frameLength < capacity {
+                break
             }
         }
-
-        var blockBuffer: CMBlockBuffer?
-        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: outputBytes,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: outputBytes,
-            flags: 0,
-            blockBufferOut: &blockBuffer
-        )
-        guard blockStatus == noErr, let outputBlock = blockBuffer else { return nil }
-
-        let replaceStatus = stereoSamples.withUnsafeMutableBytes { source in
-            CMBlockBufferReplaceDataBytes(
-                with: source.baseAddress!,
-                blockBuffer: outputBlock,
-                offsetIntoDestination: 0,
-                dataLength: outputBytes
-            )
-        }
-        guard replaceStatus == noErr else { return nil }
-
-        let referenceTimescale = CMTimeScale(referenceAsbd.mSampleRate)
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: referenceTimescale),
-            presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(buffer),
-            decodeTimeStamp: CMSampleBufferGetDecodeTimeStamp(buffer)
-        )
-        var outputBuffer: CMSampleBuffer?
-        let createStatus = CMSampleBufferCreate(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: outputBlock,
-            dataReady: true,
-            makeDataReadyCallback: nil,
-            refcon: nil,
-            formatDescription: referenceFormat,
-            sampleCount: frames,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 0,
-            sampleSizeArray: nil,
-            sampleBufferOut: &outputBuffer
-        )
-        guard createStatus == noErr else { return nil }
-        return outputBuffer
+        return output
     }
 
-    private static func copyPCMBuffer(_ buffer: CMSampleBuffer) -> CMSampleBuffer? {
-        guard CMSampleBufferDataIsReady(buffer) else { return nil }
-        guard let format = CMSampleBufferGetFormatDescription(buffer),
+    private static func format(_ sampleRate: Double) -> AVAudioFormat? {
+        AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: AVAudioChannelCount(ReplayKitAudioTrackMixer.outputChannels),
+            interleaved: false
+        )
+    }
+}
+
+enum AudioSampleDecoder {
+    struct Decoded {
+        /// Interleaved stereo Float32 in [-1, 1].
+        let samples: [Float]
+        let sampleRate: Double
+    }
+
+    /// Decodes linear PCM honoring the buffer's own endianness, sample type and layout, and maps
+    /// it to stereo (mono is duplicated, extra channels are ignored).
+    static func decodeStereo(_ sampleBuffer: CMSampleBuffer) -> Decoded? {
+        guard let format = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
               asbd.mFormatID == kAudioFormatLinearPCM,
-              (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0,
-              let sourceBlock = CMSampleBufferGetDataBuffer(buffer) else {
+              asbd.mChannelsPerFrame > 0,
+              asbd.mSampleRate > 0 else {
+            return nil
+        }
+        let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+        let bits = Int(asbd.mBitsPerChannel)
+        guard (isFloat && bits == 32) || (!isFloat && (bits == 16 || bits == 32)) else { return nil }
+
+        let frames = CMSampleBufferGetNumSamples(sampleBuffer)
+        var listSize = 0
+        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: &listSize,
+            bufferListOut: nil,
+            bufferListSize: 0,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: 0,
+            blockBufferOut: nil
+        ) == noErr, listSize > 0 else {
+            return nil
+        }
+        let rawList = UnsafeMutableRawPointer.allocate(byteCount: listSize, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { rawList.deallocate() }
+        let listPointer = rawList.bindMemory(to: AudioBufferList.self, capacity: 1)
+        var retainedBlock: CMBlockBuffer?
+        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: listPointer,
+            bufferListSize: listSize,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &retainedBlock
+        ) == noErr else {
             return nil
         }
 
-        let frames = CMSampleBufferGetNumSamples(buffer)
-        let totalBytes = frames * Int(asbd.mBytesPerFrame)
-        guard totalBytes > 0 else { return nil }
+        let buffers = UnsafeMutableAudioBufferListPointer(listPointer)
+        let channels = Int(asbd.mChannelsPerFrame)
+        let nonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        let bigEndian = (asbd.mFormatFlags & kAudioFormatFlagIsBigEndian) != 0
+        let bytesPerSample = bits / 8
+        let reader = SampleReader(isFloat: isFloat, bits: bits, bigEndian: bigEndian)
 
-        var bytes = [UInt8](repeating: 0, count: totalBytes)
-        let copyStatus = bytes.withUnsafeMutableBytes { destination in
-            CMBlockBufferCopyDataBytes(
-                sourceBlock,
-                atOffset: 0,
-                dataLength: totalBytes,
-                destination: destination.baseAddress!
-            )
+        var output = [Float](repeating: 0, count: frames * 2)
+        for frame in 0..<frames {
+            for outChannel in 0..<2 {
+                let channel = min(outChannel, channels - 1)
+                let bufferIndex = nonInterleaved ? channel : 0
+                guard bufferIndex < buffers.count, let data = buffers[bufferIndex].mData else { return nil }
+                let stride = nonInterleaved ? 1 : channels
+                let sampleIndex = frame * stride + (nonInterleaved ? 0 : channel)
+                let byteOffset = sampleIndex * bytesPerSample
+                guard byteOffset + bytesPerSample <= Int(buffers[bufferIndex].mDataByteSize) else { return nil }
+                output[frame * 2 + outChannel] = reader.read(UnsafeRawPointer(data), byteOffset: byteOffset)
+            }
         }
-        guard copyStatus == noErr else { return nil }
-
-        var blockBuffer: CMBlockBuffer?
-        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: totalBytes,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: totalBytes,
-            flags: 0,
-            blockBufferOut: &blockBuffer
-        )
-        guard blockStatus == noErr, let outputBlock = blockBuffer else { return nil }
-
-        let replaceStatus = bytes.withUnsafeMutableBytes { source in
-            CMBlockBufferReplaceDataBytes(
-                with: source.baseAddress!,
-                blockBuffer: outputBlock,
-                offsetIntoDestination: 0,
-                dataLength: totalBytes
-            )
-        }
-        guard replaceStatus == noErr else { return nil }
-
-        let timescale = CMTimeScale(asbd.mSampleRate)
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: timescale),
-            presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(buffer),
-            decodeTimeStamp: CMSampleBufferGetDecodeTimeStamp(buffer)
-        )
-        var outputBuffer: CMSampleBuffer?
-        let createStatus = CMSampleBufferCreate(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: outputBlock,
-            dataReady: true,
-            makeDataReadyCallback: nil,
-            refcon: nil,
-            formatDescription: format,
-            sampleCount: frames,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 0,
-            sampleSizeArray: nil,
-            sampleBufferOut: &outputBuffer
-        )
-        guard createStatus == noErr else { return nil }
-        return outputBuffer
+        return Decoded(samples: output, sampleRate: asbd.mSampleRate)
     }
 
-    private static func timeRange(of buffer: CMSampleBuffer) -> CMTimeRange {
-        let start = CMSampleBufferGetPresentationTimeStamp(buffer)
-        let duration = CMSampleBufferGetDuration(buffer)
-        if duration.isValid, duration > .zero {
-            return CMTimeRange(start: start, duration: duration)
+    static func pcmBuffer(_ interleavedStereo: [Float], format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let frames = interleavedStereo.count / 2
+        guard frames > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let channelData = buffer.floatChannelData else {
+            return nil
         }
-
-        guard let format = CMSampleBufferGetFormatDescription(buffer),
-              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else {
-            return CMTimeRange(start: start, duration: .zero)
+        buffer.frameLength = AVAudioFrameCount(frames)
+        for frame in 0..<frames {
+            channelData[0][frame] = interleavedStereo[frame * 2]
+            channelData[1][frame] = interleavedStereo[frame * 2 + 1]
         }
-
-        let frames = CMSampleBufferGetNumSamples(buffer)
-        let timescale = CMTimeScale(asbd.mSampleRate)
-        return CMTimeRange(start: start, duration: CMTime(value: CMTimeValue(frames), timescale: timescale))
+        return buffer
     }
 
-    private static func frameOffset(for time: CMTime, relativeTo start: CMTime, sampleRate: Double) -> Int {
-        let delta = CMTimeSubtract(time, start)
-        return max(0, Int((CMTimeGetSeconds(delta) * sampleRate).rounded()))
+    static func interleaved(_ buffer: AVAudioPCMBuffer) -> [Float] {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0, let channelData = buffer.floatChannelData else { return [] }
+        var output = [Float](repeating: 0, count: frames * 2)
+        for frame in 0..<frames {
+            output[frame * 2] = channelData[0][frame]
+            output[frame * 2 + 1] = channelData[1][frame]
+        }
+        return output
     }
+}
 
-    private static func frameCount(for duration: CMTime, sampleRate: Double) -> Int {
-        max(0, Int((CMTimeGetSeconds(duration) * sampleRate).rounded()))
+private struct SampleReader {
+    let isFloat: Bool
+    let bits: Int
+    let bigEndian: Bool
+
+    func read(_ base: UnsafeRawPointer, byteOffset: Int) -> Float {
+        if bits == 16 {
+            let raw = base.loadUnaligned(fromByteOffset: byteOffset, as: UInt16.self)
+            let value = bigEndian ? UInt16(bigEndian: raw) : UInt16(littleEndian: raw)
+            return Float(Int16(bitPattern: value)) / 32_768
+        }
+        let raw = base.loadUnaligned(fromByteOffset: byteOffset, as: UInt32.self)
+        let value = bigEndian ? UInt32(bigEndian: raw) : UInt32(littleEndian: raw)
+        if isFloat {
+            return Float(bitPattern: value)
+        }
+        return Float(Int32(bitPattern: value)) / 2_147_483_648
     }
 }
