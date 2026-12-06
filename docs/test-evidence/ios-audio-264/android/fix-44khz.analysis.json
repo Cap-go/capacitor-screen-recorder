@@ -1,0 +1,45 @@
+{
+ "file": "fix-44khz.mp4",
+ "streams": [
+  {
+   "index": 0,
+   "codec_name": "h264",
+   "codec_type": "video",
+   "width": 486,
+   "height": 1080,
+   "r_frame_rate": "90000/1",
+   "start_time": "0.089100",
+   "duration": "10.883878",
+   "nb_frames": "60"
+  },
+  {
+   "index": 1,
+   "codec_name": "aac",
+   "codec_type": "audio",
+   "sample_rate": "44100",
+   "channels": 1,
+   "r_frame_rate": "0/0",
+   "start_time": "0.000000",
+   "duration": "12.004717",
+   "nb_frames": "517"
+  }
+ ],
+ "audio_seconds_decoded": 12.004729166666667,
+ "audio_duration": 12.004717,
+ "audio_start": 0.0,
+ "peak": 0.7092406749725342,
+ "clipped_samples": 0,
+ "video_duration": 10.883878,
+ "video_start": 0.0891,
+ "windows_20ms": 570,
+ "windows_silent_rms_below_0.01": 0,
+ "click_samples_d1_over_clean_max": 0,
+ "flash_times_s": [
+  0.775,
+  2.771,
+  4.776,
+  6.773,
+  8.776,
+  10.772
+ ]
+}

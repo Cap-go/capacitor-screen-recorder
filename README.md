@@ -101,7 +101,10 @@ Add these permissions in your `AndroidManifest.xml`:
 <uses-permission android:name="android.permission.RECORD_AUDIO" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 ```
+
+The plugin manifest already declares the three `FOREGROUND_SERVICE*` permissions, so they are merged into your app automatically. `FOREGROUND_SERVICE_MICROPHONE` is required on Android 14+ when `recordAudio` is true.
 
 ### Add JitPack Repository
 Add JitPack repository to your Android app's build.gradle (android/app/build.gradle):

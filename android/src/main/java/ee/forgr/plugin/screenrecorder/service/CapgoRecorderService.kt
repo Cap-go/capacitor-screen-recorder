@@ -36,6 +36,9 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
 
+private const val AUDIO_SAMPLE_RATE = 44_100
+private const val AUDIO_BIT_RATE = 128_000
+
 class CapgoRecorderService : Service() {
 
     private val projectionManager: MediaProjectionManager by lazy {
@@ -143,6 +146,11 @@ class CapgoRecorderService : Service() {
             setOutputFormat(options.storage.outputFormat)
             if (recordAudio) {
                 setAudioEncoder(AudioEncoder.AAC)
+                // Without these MediaRecorder falls back to 8 kHz low bitrate AAC, which sounds
+                // muffled and crackly. 44.1 kHz is the one capture rate every device supports.
+                setAudioSamplingRate(AUDIO_SAMPLE_RATE)
+                setAudioEncodingBitRate(AUDIO_BIT_RATE)
+                setAudioChannels(1)
             }
             setOutputFile(outputFile)
             with(options.video) {
@@ -223,10 +231,22 @@ class CapgoRecorderService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    private fun isMicrophoneServiceTypeAllowed(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return true
+        }
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.FOREGROUND_SERVICE_MICROPHONE,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun foregroundServiceTypes(): Int {
         var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         if (recordAudio && isRecordAudioGranted()) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // API 34+ throws SecurityException from startForeground when the microphone type is
+            // requested without FOREGROUND_SERVICE_MICROPHONE, which crashed recordAudio.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && isMicrophoneServiceTypeAllowed()) {
                 types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
         }

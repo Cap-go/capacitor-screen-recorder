@@ -58,6 +58,10 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
     private var audioWriterInput: AVAssetWriterInput?
     private var audioTrackMixer: ReplayKitAudioTrackMixer?
     private let audioMixerQueue = DispatchQueue(label: "CapgoScreenRecorder.audioMixer")
+    /// Mixed audio waiting for the writer (before the session starts or while the input is busy).
+    /// Only touched on `audioMixerQueue`.
+    private var pendingAudioSamples: [CMSampleBuffer] = []
+    private let maxPendingAudioSamples = 256
     private var saveToCameraRoll = false
     private var recordAudio = false
     private var videoFormat: VideoContainerFormat = .mp4
@@ -128,6 +132,7 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
         videoWriterInput = nil
         audioWriterInput = nil
         audioTrackMixer = nil
+        audioMixerQueue.sync { pendingAudioSamples.removeAll() }
         videoOutputURL = nil
         didCreateOutputFile = false
     }
@@ -255,17 +260,13 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
             case .audioApp:
                 if self.recordAudio, let mixer = self.audioTrackMixer {
                     self.audioMixerQueue.sync {
-                        for sample in mixer.handleApp(sampleBuffer) {
-                            self.add(sample: sample, to: self.audioWriterInput)
-                        }
+                        self.enqueueAudio(mixer.handleApp(sampleBuffer))
                     }
                 }
             case .audioMic:
                 if self.recordAudio, let mixer = self.audioTrackMixer {
                     self.audioMixerQueue.sync {
-                        for sample in mixer.handleMic(sampleBuffer) {
-                            self.add(sample: sample, to: self.audioWriterInput)
-                        }
+                        self.enqueueAudio(mixer.handleMic(sampleBuffer))
                     }
                 }
             default:
@@ -305,17 +306,35 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
         if self.videoWriter?.status == AVAssetWriter.Status.unknown {
             self.videoWriter?.startWriting()
             self.videoWriter?.startSession(atSourceTime: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
-        } else if self.videoWriter?.status == AVAssetWriter.Status.writing &&
-                    self.videoWriterInput?.isReadyForMoreMediaData == true {
+        }
+        // Append the frame that started the session too, so video and audio start together.
+        if self.videoWriter?.status == AVAssetWriter.Status.writing &&
+            self.videoWriterInput?.isReadyForMoreMediaData == true {
             self.videoWriterInput?.append(sampleBuffer)
             self.videoHasContent = true
         }
     }
 
-    private func add(sample: CMSampleBuffer, to writerInput: AVAssetWriterInput?) {
-        guard let writerInput = writerInput else { return }
-        guard self.videoWriter?.status == .writing else { return }
-        if writerInput.isReadyForMoreMediaData {
+    /// Queues mixed audio and hands it to the writer in order. Samples are never dropped just
+    /// because the session has not started yet or the input is momentarily busy; dropping them
+    /// is what produced audible gaps. Must run on `audioMixerQueue`.
+    private func enqueueAudio(_ samples: [CMSampleBuffer], finishing: Bool = false) {
+        pendingAudioSamples.append(contentsOf: samples)
+        if pendingAudioSamples.count > maxPendingAudioSamples {
+            pendingAudioSamples.removeFirst(pendingAudioSamples.count - maxPendingAudioSamples)
+        }
+        guard let writerInput = audioWriterInput, let writer = videoWriter else { return }
+        var waitedForInput = 0
+        while let sample = pendingAudioSamples.first, writer.status == .writing {
+            if !writerInput.isReadyForMoreMediaData {
+                // While recording, retry on the next callback. When finishing, give the
+                // encoder a short moment instead of losing the tail.
+                guard finishing, waitedForInput < 100 else { return }
+                waitedForInput += 1
+                usleep(5_000)
+                continue
+            }
+            pendingAudioSamples.removeFirst()
             writerInput.append(sample)
         }
     }
@@ -349,9 +368,7 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
 
             self.audioMixerQueue.sync {
                 if let mixer = self.audioTrackMixer {
-                    for sample in mixer.drain() {
-                        self.add(sample: sample, to: self.audioWriterInput)
-                    }
+                    self.enqueueAudio(mixer.drain(), finishing: true)
                 }
             }
 
@@ -481,9 +498,7 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
         recorder.stopCapture(handler: { _ in
             self.audioMixerQueue.sync {
                 if let mixer = self.audioTrackMixer {
-                    for sample in mixer.drain() {
-                        self.add(sample: sample, to: self.audioWriterInput)
-                    }
+                    self.enqueueAudio(mixer.drain(), finishing: true)
                 }
             }
 
