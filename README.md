@@ -31,8 +31,8 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 ## Key features
 
 - **Start**: `start()` begins recording after the system consent prompt.
-- **Stop**: `stop()` ends the recording and returns `{ url }` for the saved file when available.
-- **Audio**: set `recordAudio: true` on `start()` to capture microphone audio with the video (Android and iOS).
+- **Stop**: `stop()` ends the recording and resolves with `{ url }`, the saved file, so you can process or upload it without a manual picker (`content://` MediaStore URI on Android 13+, `file://` elsewhere).
+- **Audio**: set `recordAudio` to capture sound with the video.
 - **Native capture**: ReplayKit on iOS, saved to the Photos library, and MediaProjection on Android.
 - **Platforms**: iOS and Android. Not available on web.
 
@@ -44,12 +44,26 @@ The most complete doc is available here: https://capgo.app/docs/plugins/screen-r
 
 | Plugin version | Capacitor compatibility | Maintained |
 | -------------- | ----------------------- | ---------- |
-| v8.\*.\*       | v8.\*.\*                | ✅          |
+| v9.\*.\* | v9.\*.\* | ✅ |
+| v8.\*.\* | v8.\*.\* | On demand |
 | v7.\*.\*       | v7.\*.\*                | On demand   |
 | v6.\*.\*       | v6.\*.\*                | ❌          |
 | v5.\*.\*       | v5.\*.\*                | ❌          |
 
-> **Note:** The major version of this plugin follows the major version of Capacitor. Use the version that matches your Capacitor installation (e.g., plugin v8 for Capacitor 8). Only the latest major version is actively maintained.
+> **Note:** The major version of this plugin follows the major version of Capacitor. Use the version that matches your Capacitor installation (e.g., plugin v9 for Capacitor 9). Only the latest major version is actively maintained.
+
+## Migrating from v8 to v9
+
+v9 of `@capgo/capacitor-screen-recorder` targets Capacitor 9. Update Capacitor and this plugin together, then sync the native projects:
+
+```bash
+npm install @capacitor/core@^9.0.0 @capacitor/cli@^9.0.0 @capacitor/ios@^9.0.0 @capacitor/android@^9.0.0 @capgo/capacitor-screen-recorder@^9.0.0
+npx cap sync
+```
+
+Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compileSdk 37. Follow the official [Capacitor 9 update guide](https://capacitorjs.com/docs/updating/9-0) for the app side changes.
+
+No plugin API was removed: the JavaScript API of v9 is the same as v8.
 
 ## Install
 
@@ -81,7 +95,8 @@ increase project's minSdk version to 23, it's required by the dependency HBRecor
 
 Add these permissions in your `AndroidManifest.xml`:
 ```xml
-<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 <uses-permission android:name="android.permission.WRITE_INTERNAL_STORAGE" />
 <uses-permission android:name="android.permission.RECORD_AUDIO" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -180,6 +195,9 @@ Stops the active screen recording and saves the video to the device's
 camera roll or gallery. On iOS, the system will show a preview of the
 recording. On Android, the video is saved directly to the gallery.
 
+Resolves with the URI of the saved file so you can process or upload it
+without asking the user to pick it again.
+
 **Returns:** <code>Promise&lt;<a href="#screenrecorderstopresult">ScreenRecorderStopResult</a>&gt;</code>
 
 **Since:** 1.0.0
@@ -242,19 +260,20 @@ Get the native Capacitor plugin version.
 
 Options for {@link ScreenRecorderPlugin.start}.
 
-| Prop              | Type                                                                                                                | Description                                                                                                                                                                                                         | Default            | Since |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ | ----- |
-| **`recordAudio`** | <code>boolean</code>                                                                                                | Whether to record audio along with the screen video.                                                                                                                                                                | <code>false</code> | 1.0.0 |
-| **`format`**      | <code><a href="#screenrecordervideoformat">ScreenRecorderVideoFormat</a> \| 'video/mp4' \| 'video/quicktime'</code> | Video container format for the saved recording. Accepts `mp4`, `mov`, or MIME types `video/mp4` and `video/quicktime`. iOS supports both `mp4` and `mov`. Android records MPEG-4 (`.mp4`) regardless of this value. | <code>'mp4'</code> | 8.3.0 |
+| Prop                   | Type                                                                                                                | Description                                                                                                                                                                                                                                                                                                                                               | Default            | Since |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ | ----- |
+| **`recordAudio`**      | <code>boolean</code>                                                                                                | Whether to record audio along with the screen video.                                                                                                                                                                                                                                                                                                      | <code>false</code> | 1.0.0 |
+| **`format`**           | <code><a href="#screenrecordervideoformat">ScreenRecorderVideoFormat</a> \| 'video/mp4' \| 'video/quicktime'</code> | Video container format for the saved recording. Accepts `mp4`, `mov`, or MIME types `video/mp4` and `video/quicktime`. iOS supports both `mp4` and `mov`. Android records MPEG-4 (`.mp4`) regardless of this value.                                                                                                                                       | <code>'mp4'</code> | 8.3.0 |
+| **`saveToCameraRoll`** | <code>boolean</code>                                                                                                | Whether to save the recording to the device photo library when {@link ScreenRecorderPlugin.stop} is called. When `false`, the recording is not added to Photos and the file stays in the app Documents directory; use the `url` returned by {@link ScreenRecorderPlugin.stop}. iOS only. Android always publishes finished recordings to the media store. | <code>true</code>  | 9.0.1 |
 
 
 #### ScreenRecorderStopResult
 
-Result from {@link ScreenRecorderPlugin.stop}.
+Result of {@link ScreenRecorderPlugin.stop}.
 
-| Prop      | Type                | Description                                                                               | Since |
-| --------- | ------------------- | ----------------------------------------------------------------------------------------- | ----- |
-| **`url`** | <code>string</code> | Local URI of the saved recording (`file://` on Android, file path on iOS when available). | 8.5.0 |
+| Prop      | Type                | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Since |
+| --------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| **`url`** | <code>string</code> | Local URI of the saved recording, ready to read or upload. On Android API 33 and newer, a successfully published recording uses a `content://` MediaStore URI. When publication fails, the plugin returns a `file://` URI to the app-local copy instead. Older Android versions and iOS use `file://` when a path is available. On iOS the file stays on disk after `stop()` resolves, so your app owns it and should delete it when finished. Empty string when no recording was active or the file path could not be resolved. | 9.1.0 |
 
 
 #### PluginListenerHandle
@@ -266,10 +285,17 @@ Result from {@link ScreenRecorderPlugin.stop}.
 
 #### ScreenRecorderStoppedEvent
 
-| Prop        | Type                | Description                                                                                                        | Since |
-| ----------- | ------------------- | ------------------------------------------------------------------------------------------------------------------ | ----- |
-| **`url`**   | <code>string</code> | Local URI of the finished recording (`file://` on Android). Empty string when the file path could not be resolved. | 8.4.0 |
-| **`error`** | <code>string</code> | Error message when the recording ended with a failure.                                                             | 8.4.0 |
+Payload for the `onStopped` event.
+
+Fired when a recording ends without {@link ScreenRecorderPlugin.stop} being
+called: the user stopped capture from the system UI (Android "Stop sharing"),
+the recorder hit a limit (max duration or max file size), or the system
+interrupted capture (iOS, for example an incoming call).
+
+| Prop        | Type                | Description                                                                                                                                                                                                                                                                                                                                                         | Since |
+| ----------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| **`url`**   | <code>string</code> | Local URI of the finished recording. On Android API 33 and newer, a successfully published recording uses a `content://` MediaStore URI. When publication fails, the plugin may return a `file://` URI to the app-local copy instead. Older Android versions and iOS use `file://` when a path is available. Empty string when the file path could not be resolved. | 8.4.0 |
+| **`error`** | <code>string</code> | Error message when the recording ended with a failure.                                                                                                                                                                                                                                                                                                              | 8.4.0 |
 
 
 ### Type Aliases

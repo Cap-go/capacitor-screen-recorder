@@ -168,11 +168,11 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
     }
 
     private func addVideoWriterInput(size: CGSize?) {
-        let passingSize: CGSize = size ?? UIScreen.main.bounds.size
+        let pixelSize = resolvedVideoPixelSize(explicit: size)
 
         let videoSettings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.h264,
-                                            AVVideoWidthKey: passingSize.width,
-                                            AVVideoHeightKey: passingSize.height]
+                                            AVVideoWidthKey: pixelSize.width,
+                                            AVVideoHeightKey: pixelSize.height]
 
         let newVideoWriterInput = AVAssetWriterInput(mediaType: AVMediaType.video, outputSettings: videoSettings)
         self.videoWriterInput = newVideoWriterInput
@@ -180,10 +180,52 @@ public final class ScreenRecorder: NSObject, RPScreenRecorderDelegate {
         videoWriter?.add(newVideoWriterInput)
     }
 
-    private func createAndAddAudioInput() -> AVAssetWriterInput {
-        let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
+    func resolvedVideoPixelSize(explicit size: CGSize?) -> CGSize {
+        if let size = size {
+            return evenPixelSize(from: size)
+        }
+        var bounds = CGRect.zero
+        var scale: CGFloat = 1
+        let readScreen: () -> Void = {
+            bounds = UIScreen.main.bounds
+            scale = UIScreen.main.scale
+        }
+        if Thread.isMainThread {
+            readScreen()
+        } else {
+            DispatchQueue.main.sync(execute: readScreen)
+        }
+        let pixelSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        return evenPixelSize(from: pixelSize)
+    }
+
+    func evenPixelSize(from size: CGSize) -> CGSize {
+        func even(_ value: CGFloat) -> Int {
+            let rounded = Int(value.rounded())
+            return max(2, (rounded / 2) * 2)
+        }
+        return CGSize(width: CGFloat(even(size.width)), height: CGFloat(even(size.height)))
+    }
+
+    private func createAndAddAudioInput() -> AVAssetWriterInput? {
+        let audioInput: AVAssetWriterInput
+        switch videoFormat {
+        case .mp4:
+            let audioSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 2,
+                AVEncoderBitRateKey: 128_000,
+            ]
+            audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+        case .mov:
+            audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
+        }
         audioInput.expectsMediaDataInRealTime = true
-        videoWriter?.add(audioInput)
+        guard let writer = videoWriter, writer.canAdd(audioInput) else {
+            return nil
+        }
+        writer.add(audioInput)
         return audioInput
     }
 

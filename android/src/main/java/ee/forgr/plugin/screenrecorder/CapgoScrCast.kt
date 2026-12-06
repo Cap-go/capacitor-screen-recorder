@@ -9,6 +9,8 @@ import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
 import android.os.IBinder
 import android.util.DisplayMetrics
 import android.util.Log
@@ -25,6 +27,10 @@ import dev.bmcreations.scrcast.internal.recorder.STATE_RECORDING
 import dev.bmcreations.scrcast.internal.recorder.notification.RecorderNotificationProvider
 import ee.forgr.plugin.screenrecorder.service.CapgoRecorderService
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class CapgoScrCast private constructor(
     private val activity: ComponentActivity,
@@ -41,6 +47,13 @@ class CapgoScrCast private constructor(
     private var stopRequested = false
     private var stopListener: StopListener? = null
     private var sessionGeneration = 0L
+
+    private data class SessionCleanupSnapshot(
+        val outputFile: File?,
+        val stopServiceIntent: Intent?,
+        val options: Options,
+        val deleteEmptyOutput: Boolean,
+    )
 
     /**
      * Invoked when a recording ends without {@link #stopRecording()} having been called.
@@ -108,22 +121,37 @@ class CapgoScrCast private constructor(
                             IllegalStateException("Recording stopped before it started"),
                         )
                     }
-                    val savedPath = cleanupSession(deleteEmptyOutput = startPending || error != null)
-                    val pendingStop = stopListener
-                    if (pendingStop != null && stopRequested) {
-                        stopListener = null
-                        when {
-                            error != null -> pendingStop.onFailed(error)
-                            startPending ->
-                                pendingStop.onFailed(
-                                    IllegalStateException("Recording stopped before it started"),
-                                )
-                            else -> pendingStop.onStopped(savedPath)
+                    val deleteEmptyOutput = startPending || error != null
+                    val notifyExternalStop =
+                        !startPending && sessionActive && !stopRequested
+                    val pendingStop = if (stopRequested) stopListener else null
+                    stopListener = null
+                    val snapshot = detachSessionSnapshot(deleteEmptyOutput)
+                    if (snapshot == null) {
+                        if (pendingStop != null) {
+                            settleStop(pendingStop, error, startPending, null)
+                            stopRequested = false
                         }
-                    } else if (!startPending && sessionActive && !stopRequested) {
-                        externalStopListener?.onExternalStop(savedPath, error?.message)
+                        return
                     }
-                    stopRequested = false
+                    GlobalScope.launch(Dispatchers.IO) {
+                        val savedPath = finalizeSessionCleanup(snapshot)
+                        withContext(Dispatchers.Main) {
+                            try {
+                                if (pendingStop != null) {
+                                    settleStop(pendingStop, error, startPending, savedPath)
+                                } else if (notifyExternalStop) {
+                                    externalStopListener?.onExternalStop(
+                                        savedPath,
+                                        error?.message,
+                                    )
+                                }
+                                stopRequested = false
+                            } finally {
+                                CapgoRecordingCoordinator.release()
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -161,14 +189,16 @@ class CapgoScrCast private constructor(
     }
 
     fun updateOptions(options: Options) {
-        this.options = resolveVideoSize(options)
+        this.options = resolveVideoSize(applySdkStoragePolicy(options))
     }
 
     fun updateVideoFormat(format: String?) {
         val resolved = VideoFormatResolver.resolve(format)
         fileExtension = resolved.extension
         options = resolveVideoSize(
-            options.copy(storage = options.storage.copy(outputFormat = resolved.outputFormat)),
+            applySdkStoragePolicy(
+                options.copy(storage = options.storage.copy(outputFormat = resolved.outputFormat)),
+            ),
         )
     }
 
@@ -186,12 +216,17 @@ class CapgoScrCast private constructor(
         return true
     }
 
-    private fun requiredRuntimePermissions(): List<String> = buildList {
-        add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        add(Manifest.permission.READ_EXTERNAL_STORAGE)
-        if (recordAudio) {
-            add(Manifest.permission.RECORD_AUDIO)
+    private fun requiredRuntimePermissions(): List<String> {
+        return CapgoRuntimePermissions.required(recordAudio = recordAudio)
+    }
+
+    private fun applySdkStoragePolicy(options: Options): Options {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return options
         }
+        val appMoviesDir =
+            activity.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: activity.filesDir
+        return options.copy(storage = options.storage.copy(directory = appMoviesDir))
     }
 
     private fun isPermissionGranted(permission: String): Boolean {
@@ -205,11 +240,7 @@ class CapgoScrCast private constructor(
     }
 
     fun stopRecording(listener: StopListener? = null) {
-        if (listener != null && stopListener != null) {
-            listener.onFailed(IllegalStateException("Stop already in progress"))
-            return
-        }
-        if (listener != null && stopRequested) {
+        if (listener != null && (stopListener != null || stopRequested)) {
             listener.onFailed(IllegalStateException("Stop already in progress"))
             return
         }
@@ -228,6 +259,20 @@ class CapgoScrCast private constructor(
             return
         }
         broadcaster.sendBroadcast(Intent(Action.Stop.name))
+    }
+
+    private fun settleStop(
+        listener: StopListener,
+        error: Throwable?,
+        startPending: Boolean,
+        savedPath: String?,
+    ) {
+        when {
+            error != null -> listener.onFailed(error)
+            startPending ->
+                listener.onFailed(IllegalStateException("Recording stopped before it started"))
+            else -> listener.onStopped(savedPath)
+        }
     }
 
     private fun abandonCanceledPendingStart() {
@@ -277,7 +322,11 @@ class CapgoScrCast private constructor(
             )
             receiverRegistered = true
             activity.bindService(session, connection, Context.BIND_AUTO_CREATE)
-            activity.startService(session)
+            if (RecordingServiceStartPolicy.shouldUseStartForegroundService()) {
+                ContextCompat.startForegroundService(activity, session)
+            } else {
+                activity.startService(session)
+            }
         } catch (error: Exception) {
             Log.e("CapgoScreenRecorder", "Failed to start screen recording service", error)
             rollbackFailedStart(error)
@@ -304,36 +353,69 @@ class CapgoScrCast private constructor(
         receiverRegistered = false
     }
 
-    private fun cleanupSession(deleteEmptyOutput: Boolean = false): String? {
-        startListener = null
+    private fun detachSessionSnapshot(deleteEmptyOutput: Boolean): SessionCleanupSnapshot? {
+        if (!receiverRegistered && recordingSession == null && outputFile == null) {
+            return null
+        }
         unregisterRecordingReceiver()
-
         try {
             activity.unbindService(connection)
         } catch (ignored: Exception) {
             Log.d("CapgoScreenRecorder", "Service already unbound", ignored)
         }
-
-        recordingSession?.let { activity.stopService(it) }
+        val snapshot = SessionCleanupSnapshot(
+            outputFile = outputFile,
+            stopServiceIntent = recordingSession,
+            options = options,
+            deleteEmptyOutput = deleteEmptyOutput,
+        )
+        startListener = null
         recordingSession = null
+        outputFile = null
+        return snapshot
+    }
 
-        val savedPath = outputFile?.absolutePath
+    private fun finalizeSessionCleanup(snapshot: SessionCleanupSnapshot): String? {
+        snapshot.stopServiceIntent?.let { activity.stopService(it) }
+
+        val savedPath = snapshot.outputFile?.absolutePath
         val deliverablePath = savedPath?.let { path ->
             val file = File(path)
             if (file.isFile && file.length() > 0L) {
-                MediaScannerConnection.scanFile(activity, arrayOf(path), null) { scanPath, uri ->
-                    Log.i("CapgoScreenRecorder", "Saved recording: $scanPath uri=$uri")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val uri = try {
+                        RecordingMediaStore.publishRecording(
+                            activity,
+                            file,
+                            snapshot.options.storage.directoryName,
+                        )
+                    } catch (error: Exception) {
+                        Log.e("CapgoScreenRecorder", "Failed to publish recording via MediaStore", error)
+                        null
+                    }
+                    if (uri != null) {
+                        Log.i("CapgoScreenRecorder", "Published recording via MediaStore: $uri")
+                        uri.toString()
+                    } else {
+                        Log.w(
+                            "CapgoScreenRecorder",
+                            "MediaStore publish failed; returning app-local path for caller access",
+                        )
+                        path
+                    }
+                } else {
+                    MediaScannerConnection.scanFile(activity, arrayOf(path), null) { scanPath, uri ->
+                        Log.i("CapgoScreenRecorder", "Saved recording: $scanPath uri=$uri")
+                    }
+                    path
                 }
-                path
             } else {
-                if (deleteEmptyOutput && file.exists()) {
+                if (snapshot.deleteEmptyOutput && file.exists()) {
                     runCatching { file.delete() }
                 }
                 null
             }
         }
-        outputFile = null
-        CapgoRecordingCoordinator.release()
         return deliverablePath
     }
 
@@ -342,6 +424,11 @@ class CapgoScrCast private constructor(
         fun onFailed(error: Throwable)
     }
 
+    /**
+     * Settled once per [stopRecording] call after the session was finalized.
+     * `path` is a `content://` MediaStore URI on API 33+ when publication succeeded,
+     * otherwise an absolute file path, or null when no recording file exists.
+     */
     interface StopListener {
         fun onStopped(path: String?)
         fun onFailed(error: Throwable)

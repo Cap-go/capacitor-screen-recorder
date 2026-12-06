@@ -1,18 +1,16 @@
 package ee.forgr.plugin.screenrecorder;
 
-import android.net.Uri;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import dev.bmcreations.scrcast.config.Options;
-import java.io.File;
 
 @CapacitorPlugin(name = "ScreenRecorder")
 public class ScreenRecorderPlugin extends Plugin {
 
-    private final String pluginVersion = "8.4.10";
+    private final String pluginVersion = "9.0.1";
 
     private CapgoScrCast videoRecorder;
     private CapgoScrCast audioRecorder;
@@ -30,12 +28,10 @@ public class ScreenRecorderPlugin extends Plugin {
         final CapgoScrCast.ExternalStopListener externalStopListener = new CapgoScrCast.ExternalStopListener() {
             @Override
             public void onExternalStop(final String path, final String error) {
-                if (activeRecorder == null) {
-                    return;
-                }
                 activeRecorder = null;
+                pendingRecorder = null;
                 final JSObject ret = new JSObject();
-                ret.put("url", path != null ? Uri.fromFile(new File(path)).toString() : "");
+                ret.put("url", RecordingUrl.toJavaScriptUrl(path));
                 if (error != null) {
                     ret.put("error", error);
                 }
@@ -106,6 +102,7 @@ public class ScreenRecorderPlugin extends Plugin {
 
     @PluginMethod
     public void stop(final PluginCall call) {
+        boolean keptAlive = false;
         try {
             final CapgoScrCast recorder = activeRecorder != null ? activeRecorder : pendingRecorder;
             if (recorder == null) {
@@ -115,31 +112,21 @@ public class ScreenRecorderPlugin extends Plugin {
                 return;
             }
             call.setKeepAlive(true);
-            final CapgoScrCast targetRecorder = recorder;
-            targetRecorder.stopRecording(
+            keptAlive = true;
+            recorder.stopRecording(
                 new CapgoScrCast.StopListener() {
                     @Override
                     public void onStopped(final String path) {
-                        if (activeRecorder == targetRecorder) {
-                            activeRecorder = null;
-                        }
-                        if (pendingRecorder == targetRecorder) {
-                            pendingRecorder = null;
-                        }
+                        clearRecorder(recorder);
                         final JSObject ret = new JSObject();
-                        ret.put("url", RecordingStopUrl.fromAbsolutePath(path));
+                        ret.put("url", RecordingUrl.toJavaScriptUrl(path));
                         call.resolve(ret);
                         call.release(bridge);
                     }
 
                     @Override
                     public void onFailed(final Throwable error) {
-                        if (activeRecorder == targetRecorder) {
-                            activeRecorder = null;
-                        }
-                        if (pendingRecorder == targetRecorder) {
-                            pendingRecorder = null;
-                        }
+                        clearRecorder(recorder);
                         final Exception exception = error instanceof Exception ? (Exception) error : new Exception(error);
                         call.reject("Could not stop screen recording", exception);
                         call.release(bridge);
@@ -148,6 +135,18 @@ public class ScreenRecorderPlugin extends Plugin {
             );
         } catch (final Exception e) {
             call.reject("Could not stop screen recording", e);
+            if (keptAlive) {
+                call.release(bridge);
+            }
+        }
+    }
+
+    private void clearRecorder(final CapgoScrCast recorder) {
+        if (activeRecorder == recorder) {
+            activeRecorder = null;
+        }
+        if (pendingRecorder == recorder) {
+            pendingRecorder = null;
         }
     }
 
