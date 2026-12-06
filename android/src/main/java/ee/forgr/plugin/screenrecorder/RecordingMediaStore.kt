@@ -31,16 +31,25 @@ object RecordingMediaStore {
 
         val itemUri = resolver.insert(collection, values) ?: return null
         try {
-            resolver.openOutputStream(itemUri)?.use { output ->
+            val outputStream = resolver.openOutputStream(itemUri)
+            if (outputStream == null) {
+                resolver.delete(itemUri, null, null)
+                return null
+            }
+            outputStream.use { output ->
                 sourceFile.inputStream().use { input ->
                     input.copyTo(output)
                 }
-            } ?: return null
+            }
 
             val published = ContentValues().apply {
                 put(MediaStore.Video.Media.IS_PENDING, 0)
             }
-            resolver.update(itemUri, published, null, null)
+            val updatedRows = resolver.update(itemUri, published, null, null)
+            if (updatedRows <= 0) {
+                resolver.delete(itemUri, null, null)
+                return null
+            }
             runCatching { sourceFile.delete() }
             return itemUri
         } catch (error: Exception) {

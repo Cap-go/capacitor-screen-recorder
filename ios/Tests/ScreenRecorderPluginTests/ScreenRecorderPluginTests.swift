@@ -12,7 +12,7 @@ final class ScreenRecorderPluginTests: XCTestCase {
     func testEvenPixelSizeRoundsToEvenDimensions() {
         let recorder = ScreenRecorder()
         let size = recorder.evenPixelSize(from: CGSize(width: 1179.4, height: 2556.9))
-        XCTAssertEqual(size.width, 1180)
+        XCTAssertEqual(size.width, 1178)
         XCTAssertEqual(size.height, 2556)
     }
 

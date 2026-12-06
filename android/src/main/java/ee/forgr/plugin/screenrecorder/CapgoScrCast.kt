@@ -27,6 +27,10 @@ import dev.bmcreations.scrcast.internal.recorder.STATE_RECORDING
 import dev.bmcreations.scrcast.internal.recorder.notification.RecorderNotificationProvider
 import ee.forgr.plugin.screenrecorder.service.CapgoRecorderService
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class CapgoScrCast private constructor(
     private val activity: ComponentActivity,
@@ -109,11 +113,18 @@ class CapgoScrCast private constructor(
                             IllegalStateException("Recording stopped before it started"),
                         )
                     }
-                    val savedPath = cleanupSession(deleteEmptyOutput = startPending || error != null)
-                    if (!startPending && sessionActive && !stopRequested) {
-                        externalStopListener?.onExternalStop(savedPath, error?.message)
+                    val deleteEmptyOutput = startPending || error != null
+                    val pendingResult = goAsync()
+                    GlobalScope.launch(Dispatchers.IO) {
+                        val savedPath = cleanupSession(deleteEmptyOutput = deleteEmptyOutput)
+                        withContext(Dispatchers.Main) {
+                            if (!startPending && sessionActive && !stopRequested) {
+                                externalStopListener?.onExternalStop(savedPath, error?.message)
+                            }
+                            stopRequested = false
+                            pendingResult.finish()
+                        }
                     }
-                    stopRequested = false
                 }
             }
         }
@@ -316,10 +327,11 @@ class CapgoScrCast private constructor(
                         Log.i("CapgoScreenRecorder", "Published recording via MediaStore: $uri")
                         uri.toString()
                     } else {
-                        MediaScannerConnection.scanFile(activity, arrayOf(path), null) { scanPath, scanUri ->
-                            Log.i("CapgoScreenRecorder", "Saved recording: $scanPath uri=$scanUri")
-                        }
-                        path
+                        Log.w(
+                            "CapgoScreenRecorder",
+                            "MediaStore publish failed; returning app-local path for caller access",
+                        )
+                        RecordingUrl.toJavaScriptUrl(path)
                     }
                 } else {
                     MediaScannerConnection.scanFile(activity, arrayOf(path), null) { scanPath, uri ->

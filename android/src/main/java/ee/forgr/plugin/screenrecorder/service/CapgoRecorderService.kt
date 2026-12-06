@@ -216,14 +216,17 @@ class CapgoRecorderService : Service() {
         return created
     }
 
+    private fun isRecordAudioGranted(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun foregroundServiceTypes(): Int {
         var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && recordAudio) {
-            if (ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.RECORD_AUDIO,
-                ) == PackageManager.PERMISSION_GRANTED
-            ) {
+        if (recordAudio && isRecordAudioGranted()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
         }
@@ -233,11 +236,26 @@ class CapgoRecorderService : Service() {
     private fun startForegroundRecording(notification: android.app.Notification) {
         val provider = ensureNotificationProvider()
         val notificationId = provider.getNotificationId()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(notificationId, notification, foregroundServiceTypes())
-        } else {
-            @Suppress("DEPRECATION")
-            startForeground(notificationId, notification)
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                startForeground(notificationId, notification, foregroundServiceTypes())
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                if (recordAudio && isRecordAudioGranted()) {
+                    @Suppress("DEPRECATION")
+                    startForeground(notificationId, notification)
+                } else {
+                    startForeground(
+                        notificationId,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                    )
+                }
+            }
+            else -> {
+                @Suppress("DEPRECATION")
+                startForeground(notificationId, notification)
+            }
         }
     }
 
