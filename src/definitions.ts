@@ -67,7 +67,7 @@ export type ScreenRecorderVideoFormat = 'mp4' | 'mov';
 /**
  * Whether the system is currently recording or mirroring the device screen.
  *
- * @since 9.1.0
+ * @since 9.2.0
  */
 export interface ScreenCaptureState {
   /**
@@ -77,7 +77,7 @@ export interface ScreenCaptureState {
    * Android may not report mirroring tools such as scrcpy, so do not use this
    * as the only protection for sensitive content.
    *
-   * @since 9.1.0
+   * @since 9.2.0
    */
   isCaptured: boolean;
 }
@@ -85,11 +85,11 @@ export interface ScreenCaptureState {
 /**
  * Payload for the `captureStateChanged` event.
  *
- * @since 9.1.0
+ * @since 9.2.0
  */
 export interface ScreenCaptureStateChangeEvent {
   /**
-   * @since 9.1.0
+   * @since 9.2.0
    */
   isCaptured: boolean;
 }
@@ -213,10 +213,22 @@ export interface ScreenRecorderPlugin {
    * `DETECT_SCREEN_RECORDING` permission, which this plugin declares.
    * Older Android returns `false`.
    *
-   * @since 9.1.0
+   * @since 9.2.0
    */
   getCaptureState(): Promise<ScreenCaptureState>;
 
+  /**
+   * Listen for changes to the OS screen capture state, for example when a
+   * recording or mirroring starts or stops, or when this app's windows become
+   * visible or hidden in an ongoing recording (Android 15+).
+   *
+   * Emitted on iOS and Android 15+ only. The web implementation never emits
+   * this event, and Android 14 and older never report capture.
+   *
+   * @param eventName - `captureStateChanged`
+   * @param listenerFunc - Called with a `ScreenCaptureStateChangeEvent` whenever `isCaptured` changes.
+   * @since 9.2.0
+   */
   addListener(
     eventName: 'captureStateChanged',
     listenerFunc: (event: ScreenCaptureStateChangeEvent) => void,

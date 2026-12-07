@@ -276,7 +276,7 @@ Older Android returns `false`.
 
 **Returns:** <code>Promise&lt;<a href="#screencapturestate">ScreenCaptureState</a>&gt;</code>
 
-**Since:** 9.1.0
+**Since:** 9.2.0
 
 --------------------
 
@@ -287,12 +287,21 @@ Older Android returns `false`.
 addListener(eventName: 'captureStateChanged', listenerFunc: (event: ScreenCaptureStateChangeEvent) => void) => Promise<PluginListenerHandle>
 ```
 
-| Param              | Type                                                                                                        |
-| ------------------ | ----------------------------------------------------------------------------------------------------------- |
-| **`eventName`**    | <code>'captureStateChanged'</code>                                                                          |
-| **`listenerFunc`** | <code>(event: <a href="#screencapturestatechangeevent">ScreenCaptureStateChangeEvent</a>) =&gt; void</code> |
+Listen for changes to the OS screen capture state, for example when a
+recording or mirroring starts or stops, or when this app's windows become
+visible or hidden in an ongoing recording (Android 15+).
+
+Emitted on iOS and Android 15+ only. The web implementation never emits
+this event, and Android 14 and older never report capture.
+
+| Param              | Type                                                                                                        | Description                                                                                                                 |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| **`eventName`**    | <code>'captureStateChanged'</code>                                                                          | - `captureStateChanged`                                                                                                     |
+| **`listenerFunc`** | <code>(event: <a href="#screencapturestatechangeevent">ScreenCaptureStateChangeEvent</a>) =&gt; void</code> | - Called with a <a href="#screencapturestatechangeevent">`ScreenCaptureStateChangeEvent`</a> whenever `isCaptured` changes. |
 
 **Returns:** <code>Promise&lt;<a href="#pluginlistenerhandle">PluginListenerHandle</a>&gt;</code>
+
+**Since:** 9.2.0
 
 --------------------
 
@@ -376,7 +385,7 @@ Whether the system is currently recording or mirroring the device screen.
 
 | Prop             | Type                 | Description                                                                                                                                                                                                                                                                                                                                         | Since |
 | ---------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
-| **`isCaptured`** | <code>boolean</code> | `true` when OS-level screen capture is active. On iOS this covers ReplayKit, the system recorder and mirroring. On Android 15+ it is `true` while this app's windows are visible in a screen recording that the OS detects. Android may not report mirroring tools such as scrcpy, so do not use this as the only protection for sensitive content. | 9.1.0 |
+| **`isCaptured`** | <code>boolean</code> | `true` when OS-level screen capture is active. On iOS this covers ReplayKit, the system recorder and mirroring. On Android 15+ it is `true` while this app's windows are visible in a screen recording that the OS detects. Android may not report mirroring tools such as scrcpy, so do not use this as the only protection for sensitive content. | 9.2.0 |
 
 
 #### ScreenCaptureStateChangeEvent
@@ -385,7 +394,7 @@ Payload for the `captureStateChanged` event.
 
 | Prop             | Type                 | Since |
 | ---------------- | -------------------- | ----- |
-| **`isCaptured`** | <code>boolean</code> | 9.1.0 |
+| **`isCaptured`** | <code>boolean</code> | 9.2.0 |
 
 
 ### Type Aliases
