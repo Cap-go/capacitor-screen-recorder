@@ -91,6 +91,8 @@ Read the full [Capacitor Screen Recorder plugin documentation](https://capgo.app
 
 > **Note:** The major version of this plugin follows the major version of Capacitor. Use the version that matches your Capacitor installation (e.g., plugin v9 for Capacitor 9). Only the latest major version is actively maintained.
 
+Upgrading an existing app from v8? Read [Migrating from v8 to v9](#migrating-from-v8-to-v9) before you run the install command, because v9 needs Capacitor 9 installed in the same step.
+
 <a id="install"></a>
 
 ## Install the Capacitor Screen Recorder plugin
