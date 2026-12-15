@@ -1,13 +1,15 @@
-# Capacitor-screen-recorder
+# Capacitor Screen Recorder Plugin: Record the Screen on iOS and Android
 
 Record the device screen from your Capacitor app, with optional audio, for bug reports, tutorials and demos.
+
+`@capgo/capacitor-screen-recorder` is a Capacitor plugin for iOS and Android, usable in Ionic and plain Capacitor apps. It uses ReplayKit on iOS and MediaProjection on Android, and can tell you when the OS records the screen (iOS, and Android 15+).
 
 <a href="https://capgo.app/?ref=plugin_screen_recorder"><img src="https://capgo.app/readme-banner.svg?repo=Cap-go/capacitor-screen-recorder" alt="Capgo - Build Capacitor apps with AI, ship updates instantly" /></a>
 
 <div align="center">
   <p><b>Capgo</b>: push fixes to your Capacitor users in minutes, build signed iOS and Android apps without a Mac, and roll back in one click.</p>
   <h2><a href="https://capgo.app/register/?ref=plugin_screen_recorder">➡️ Get started for free</a></h2>
-  <p>14-day unlimited free trial. No credit card required</p>
+  <p>14-day free trial. No credit card required</p>
 </div>
 
 > 🤖 **Building with an AI coding agent?** Install [Capgo skills](https://capgo.app/skills/?ref=plugin_screen_recorder) so Claude Code, Codex, Cursor, Copilot, or Gemini CLI know how to install and use `@capgo/capacitor-screen-recorder` in your Capacitor app: `npx skills add Cap-go/capgo-skills`. Then ask your agent: *"Add @capgo/capacitor-screen-recorder to my Capacitor app and wire it up."* [Agent setup guides](https://capgo.app/agents/?ref=plugin_screen_recorder) · [Hosted MCP](https://capgo.app/docs/ai/mcp/?ref=plugin_screen_recorder)
@@ -37,7 +39,9 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 - **Capture detection**: `getCaptureState()` and `captureStateChanged` when the OS records the screen (iOS; Android 15+).
 - **Platforms**: iOS and Android. Not available on web.
 
-## Detect screen capture
+<a id="detect-screen-capture"></a>
+
+## Detect screen recording and screen capture
 
 Know when the OS records or mirrors the screen, so you can hide sensitive content like codes or card numbers. On iOS this covers ReplayKit, the system recorder and AirPlay mirroring. On Android 15+ it reports screen recordings that the OS detects; mirroring tools such as scrcpy may not be reported, so do not rely on it as your only protection. Older Android always reports `false`.
 
@@ -69,9 +73,11 @@ More in the [plugin documentation](https://capgo.app/docs/plugins/screen-recorde
 
 ## Documentation
 
-The most complete doc is available here: https://capgo.app/docs/plugins/screen-recorder/
+Read the full [Capacitor Screen Recorder plugin documentation](https://capgo.app/docs/plugins/screen-recorder/) on the Capgo docs, or start with the [Capacitor Screen Recorder getting started guide](https://capgo.app/docs/plugins/screen-recorder/getting-started/).
 
-## Compatibility
+<a id="compatibility"></a>
+
+## Capacitor version compatibility
 
 | Plugin version | Capacitor compatibility | Maintained |
 | -------------- | ----------------------- | ---------- |
@@ -83,20 +89,9 @@ The most complete doc is available here: https://capgo.app/docs/plugins/screen-r
 
 > **Note:** The major version of this plugin follows the major version of Capacitor. Use the version that matches your Capacitor installation (e.g., plugin v9 for Capacitor 9). Only the latest major version is actively maintained.
 
-## Migrating from v8 to v9
+<a id="install"></a>
 
-v9 of `@capgo/capacitor-screen-recorder` targets Capacitor 9. Update Capacitor and this plugin together, then sync the native projects:
-
-```bash
-npm install @capacitor/core@^9.0.0 @capacitor/cli@^9.0.0 @capacitor/ios@^9.0.0 @capacitor/android@^9.0.0 @capgo/capacitor-screen-recorder@^9.0.0
-npx cap sync
-```
-
-Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compileSdk 37. Follow the official [Capacitor 9 update guide](https://capacitorjs.com/docs/updating/9-0) for the app side changes.
-
-No plugin API was removed: the JavaScript API of v9 is the same as v8.
-
-## Install
+## Install the Capacitor Screen Recorder plugin
 
 You can use our AI-Assisted Setup to install the plugin. Add the Capgo skills to your AI tool using the following command:
 
@@ -117,11 +112,15 @@ npm install @capgo/capacitor-screen-recorder
 npx cap sync
 ```
 
-## IOS
+<a id="ios"></a>
+
+## iOS setup
 
 add NSPhotoLibraryAddUsageDescription in your info.plist
 
-## Android
+<a id="android"></a>
+
+## Android setup
 increase project's minSdk version to 23, it's required by the dependency HBRecorder
 
 Add these permissions in your `AndroidManifest.xml`:
@@ -175,7 +174,22 @@ line 2 in file `android/app/build.gradle`
 
 No configuration required for this plugin.
 
-## API
+## Migrating from v8 to v9
+
+v9 of `@capgo/capacitor-screen-recorder` targets Capacitor 9. Update Capacitor and this plugin together, then sync the native projects:
+
+```bash
+npm install @capacitor/core@^9.0.0 @capacitor/cli@^9.0.0 @capacitor/ios@^9.0.0 @capacitor/android@^9.0.0 @capgo/capacitor-screen-recorder@^9.0.0
+npx cap sync
+```
+
+Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compileSdk 37. Follow the official [Capacitor 9 update guide](https://capacitorjs.com/docs/updating/9-0) for the app side changes.
+
+No plugin API was removed: the JavaScript API of v9 is the same as v8.
+
+<a id="api"></a>
+
+## Capacitor Screen Recorder plugin API
 
 <docgen-index>
 
