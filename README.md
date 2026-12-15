@@ -1,5 +1,7 @@
 # Capacitor Screen Recorder Plugin: Record the Screen on iOS and Android
 
+<a id="capacitor-screen-recorder"></a>
+
 Record the device screen from your Capacitor app, with optional audio, for bug reports, tutorials and demos.
 
 `@capgo/capacitor-screen-recorder` is a Capacitor plugin for iOS and Android, usable in Ionic and plain Capacitor apps. It uses ReplayKit on iOS and MediaProjection on Android, and can tell you when the OS records the screen (iOS, and Android 15+).
